@@ -1,0 +1,11 @@
+/dist
+/dist-*
+/obj-*
+/syn-*
+
+/.vagrant/
+/vagrant_share/
+/build/
+/.zig-cache/
+/zig-out/
+/contrib/

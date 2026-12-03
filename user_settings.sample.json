@@ -1,0 +1,7 @@
+{
+    "_comment": "Rename this file to user_settings.json to enable these settings for all games run in Pisco. Legacy user_settings.py files are also supported.",
+    "PROTON_LOG": "1",
+    "BITTERS_TRACE": "1",
+    "VODKA_MONO_TRACE": "E:System.NotImplementedException",
+    "GST_DEBUG_NO_COLOR": "1"
+}

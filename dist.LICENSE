@@ -1,0 +1,430 @@
+Pisco
+Copyright (c) 2026 buntatoes
+
+Original Pisco Zig components (including inlined Campari, Cask, and Decant),
+the Vodka standalone runtime (including inlined Ouzo and Pumpkin), the Bitters
+graphics layer (including inlined Soju and Schnapps), the Tonic speech engine,
+the Coupe SIMD math library, the Potato XR loader and bridge, and the Tumbler
+AV1 decoder are licensed under the Apache License, Version 2.0. The full text
+of the Apache License, Version 2.0 is distributed alongside this file in
+LICENSE.APACHE-2.0 and is also available at:
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+The Pisco, Vodka, Bitters, Tonic, Coupe, Potato, and Tumbler names, wordmarks,
+and logos are Copyright (c) 2026 buntatoes. All rights reserved. The Apache
+License 2.0 does not grant permission to use them except as required for
+reasonable and customary attribution.
+
+Browse the Pisco source code for more information:
+
+    https://github.com/buntatoes/pisco
+
+---- ---- ---- ----
+
+Upstream Proton components included in this software are licensed under the
+BSD 3-Clause License:
+
+Copyright (c) 2018-2022, Valve Corporation
+All rights reserved.
+
+Redistribution and use in source and binary forms, with or without modification,
+are permitted provided that the following conditions are met:
+
+1. Redistributions of source code must retain the above copyright notice, this
+list of conditions and the following disclaimer.
+
+2. Redistributions in binary form must reproduce the above copyright notice,
+this list of conditions and the following disclaimer in the documentation and/or
+other materials provided with the distribution.
+
+3. Neither the name of the copyright holder nor the names of its contributors
+may be used to endorse or promote products derived from this software without
+specific prior written permission.
+
+THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS IS" AND
+ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE IMPLIED
+WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE ARE
+DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT HOLDER OR CONTRIBUTORS BE LIABLE FOR
+ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL DAMAGES
+(INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES;
+LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON
+ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
+(INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE OF THIS
+SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+
+Browse upstream Proton at
+
+    https://github.com/ValveSoftware/Proton
+
+---- ---- ---- ----
+
+This software contains Vodka licensed under the Apache License, Version 2.0
+(full license text in LICENSE.APACHE-2.0). Vodka is
+
+    Copyright (c) 2026 buntatoes
+
+Visit Vodka at
+
+    https://github.com/buntatoes/vodka
+
+---- ---- ---- ----
+
+This software contains Bitters licensed under the Apache License, Version 2.0
+(full license text in LICENSE.APACHE-2.0). Bitters is
+
+    Copyright (c) 2026 buntatoes
+
+Visit Bitters at
+
+    https://github.com/buntatoes/bitters
+
+---- ---- ---- ----
+
+This software contains Tonic licensed under the Apache License, Version 2.0
+(full license text in LICENSE.APACHE-2.0). Tonic is
+
+    Copyright (c) 2026 buntatoes
+
+Visit Tonic at
+
+    https://github.com/buntatoes/tonic
+
+---- ---- ---- ----
+
+This software contains Coupe licensed under the Apache License, Version 2.0
+(full license text in LICENSE.APACHE-2.0). Coupe is
+
+    Copyright (c) 2026 buntatoes
+
+Visit Coupe at
+
+    https://github.com/buntatoes/coupe
+
+---- ---- ---- ----
+
+This software contains Potato licensed under the Apache License, Version 2.0
+(full license text in LICENSE.APACHE-2.0). Potato is
+
+    Copyright (c) 2026 buntatoes
+
+Visit Potato at
+
+    https://github.com/buntatoes/potato
+
+---- ---- ---- ----
+
+This software contains Tumbler licensed under the Apache License, Version 2.0
+(full license text in LICENSE.APACHE-2.0). Tumbler is
+
+    Copyright (c) 2026 buntatoes
+
+Distribution of Tumbler's AV1 implementation is also covered by the Alliance
+for Open Media Patent License 1.0, available at PATENTS.AV1.
+
+Visit Tumbler at
+
+    https://github.com/buntatoes/tumbler
+
+---- ---- ---- ----
+
+This software contains gstreamer, gst-plugins-base, and gst-plugins-good licensed under the LGPL 2.1+ (full license text in LICENSE.LGPL-2.1). Complete corresponding source code is available in the Pisco source repository at https://github.com/buntatoes/pisco and upstream at:
+
+    https://gstreamer.freedesktop.org/
+
+---- ---- ---- ----
+
+This software contains libsoup licensed under the LGPL 2.0 or later (full license text in LICENSE.LGPL-2.0). Complete corresponding source code is available in the Pisco source repository at https://github.com/buntatoes/pisco and upstream at:
+
+    https://gitlab.gnome.org/GNOME/libsoup
+
+---- ---- ---- ----
+
+This software contains ICU (International Components for Unicode) licensed
+under the Unicode License v3 (Unicode-3.0).
+
+    Copyright (c) 1995-2021 International Business Machines Corporation and others
+
+Visit ICU at
+
+    https://github.com/unicode-org/icu
+
+---- ---- ---- ----
+
+This software contains some Liberation Fonts licensed under the SIL Open Font License, available at LICENSE.OFL. These fonts are
+
+    Copyright (c) 2010 Google Corporation
+    Copyright (c) 2012 Red Hat, Inc.
+
+Visit Liberation Fonts at
+
+    https://github.com/liberationfonts/liberation-fonts
+
+---- ---- ---- ----
+
+This software contains Source Han Sans licensed under the SIL Open Font License, available at LICENSE.OFL. This font is
+
+    Copyright 2014-2025 Adobe (http://www.adobe.com/)
+
+Visit Source Han Sans at
+
+    https://github.com/adobe-fonts/source-han-sans
+
+---- ---- ---- ----
+
+This software contains Ume fonts distributed under the following license:
+
+    These fonts are free software.  Unlimited permission is granted to
+    use, copy, and distribute it, with or without modification, either
+    commercially and noncommercially.  THESE FONTS ARE PROVIDED "AS
+    IS" WITHOUT WARRANTY.
+
+Visit Ume fonts home page at
+
+    https://osdn.net/projects/ume-font/
+
+---- ---- ---- ----
+
+This software contains some fonts from the Google Noto collection, licensed under the SIL Open Font License, available at LICENSE.OFL. They are
+
+    Copyright 2018 The Noto Project Authors
+
+Visit the Google Noto fonts collection at
+
+    https://www.google.com/get/noto/
+
+---- ---- ---- ----
+
+This software contains wine-mono, parts of which are included under a variety of licenses.
+
+    Parts of Mono (mono/) are variously licensed under the GPL, LGPL, and MIT X11 licenses. All parts are available as LGPL or MIT X11 except for the following:
+     * The ICSharpCode.SharpZipLib library is available as GPL with an exception (see mono/mcs/class/ICSharpCode.SharpZipLib/README).
+     * mcs/jay is BSD-licensed.
+
+    The Visual Basic class libraries (mono-basic/) are MIT X11. The compiler is LGPL v2.
+
+    FNA is a mix of MSPL and MIT. It has the following library dependencies:
+     * FAudio, MojoShader, Theorafile, SDL2, SDL_image_compact, and SDL2-CS are zlib-licensed. SDL2-CS is built into FNA.dll.
+     * FNA.NetStub is MSPL.
+
+    The winforms and wpf libraries are MIT.
+
+wine-mono itself is included under the MIT license. wine-mono is
+
+    Copyright (c) 2012 Vincent Povirk for CodeWeavers
+
+    Permission is hereby granted, free of charge, to any person obtaining a copy
+    of this software and associated documentation files (the "Software"), to deal
+    in the Software without restriction, including without limitation the rights
+    to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+    copies of the Software, and to permit persons to whom the Software is
+    furnished to do so, subject to the following conditions:
+
+    The above copyright notice and this permission notice shall be included in
+    all copies or substantial portions of the Software.
+
+    THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+    IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+    FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT.  IN NO EVENT SHALL THE
+    AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+    LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+    OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
+    THE SOFTWARE.
+
+Visit wine-mono at
+
+    https://github.com/madewokherd/wine-mono
+
+View wine-mono's complete license at
+
+    https://github.com/madewokherd/wine-mono/blob/master/COPYING
+
+---- ---- ---- ----
+
+This software contains wine-gecko, parts of which are included under a variety of licenses.
+
+wine-gecko itself is included under the Mozilla Public License 2.0.
+
+wine-gecko is available in Source Code form at
+
+    https://sourceforge.net/p/wine/wine-gecko
+
+---- ---- ---- ----
+
+This software contains orc. Orc is
+
+    Copyright 2002 - 2009 David A. Schleef <ds@schleef.org>
+    All rights reserved.
+
+    Redistribution and use in source and binary forms, with or without
+    modification, are permitted provided that the following conditions
+    are met:
+    1. Redistributions of source code must retain the above copyright
+       notice, this list of conditions and the following disclaimer.
+    2. Redistributions in binary form must reproduce the above copyright
+       notice, this list of conditions and the following disclaimer in the
+       documentation and/or other materials provided with the distribution.
+
+    THIS SOFTWARE IS PROVIDED BY THE AUTHOR ``AS IS'' AND ANY EXPRESS OR
+    IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE IMPLIED
+    WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE
+    ARE DISCLAIMED.  IN NO EVENT SHALL THE AUTHOR BE LIABLE FOR ANY DIRECT,
+    INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL DAMAGES
+    (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR
+    SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION)
+    HOWEVER CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT,
+    STRICT LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING
+    IN ANY WAY OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE
+    POSSIBILITY OF SUCH DAMAGE.
+
+    The source code implementing the Mersenne Twister algorithm is
+    subject to the following license:
+
+        Copyright (C) 1997 - 2002, Makoto Matsumoto and Takuji Nishimura,
+        All rights reserved.
+
+        Redistribution and use in source and binary forms, with or without
+        modification, are permitted provided that the following conditions
+        are met:
+
+          1. Redistributions of source code must retain the above copyright
+             notice, this list of conditions and the following disclaimer.
+
+          2. Redistributions in binary form must reproduce the above copyright
+             notice, this list of conditions and the following disclaimer in the
+             documentation and/or other materials provided with the distribution.
+
+          3. The names of its contributors may not be used to endorse or promote
+             products derived from this software without specific prior written
+             permission.
+
+        THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS
+        "AS IS" AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT
+        LIMITED TO, THE IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR
+        A PARTICULAR PURPOSE ARE DISCLAIMED.  IN NO EVENT SHALL THE COPYRIGHT OWNER OR
+        CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL,
+        EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO,
+        PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR
+        PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY OF
+        LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+        OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
+        THE SOFTWARE.
+
+Visit orc at
+
+    https://gitlab.freedesktop.org/gstreamer/orc
+
+---- ---- ---- ----
+
+This software contains the following Rust libraries under the MIT license:
+
+    gstreamer-rs <https://gitlab.freedesktop.org/gstreamer/gstreamer-rs>
+    gst-plugins-rs <https://gitlab.freedesktop.org/gstreamer/gst-plugins-rs>
+
+    array-init <https://github.com/Manishearth/array-init/>
+    Copyright (c) 2017-2020 The array-init developers
+
+    bitflags <https://github.com/bitflags/bitflags>
+    num-integer <https://github.com/rust-num/num-integer>
+    num-rational <https://github.com/rust-num/num-rational>
+    num-traits <https://github.com/rust-num/num-traits>
+    Copyright (c) 2014 The Rust Project Developers
+
+    cfg-if <https://github.com/alexcrichton/cfg-if>
+    proc-macro2 <https://github.com/dtolnay/proc-macro2>
+    toml <https://github.com/alexcrichton/toml-rs>
+    Copyright (c) 2014 Alex Crichton
+
+    crc32fast <https://github.com/srijs/rust-crc32fast>
+    Copyright (c) 2018 Sam Rijs, Alex Crichton and contributors
+
+    dav1d-rs <https://github.com/rust-av/dav1d-rs>
+    Copyright (c) 2018 Luca Barbato
+
+    futures-channel <https://github.com/rust-lang/futures-rs>
+    futures-core <https://github.com/rust-lang/futures-rs>
+    futures-executor <https://github.com/rust-lang/futures-rs>
+    futures-task <https://github.com/rust-lang/futures-rs>
+    futures-util <https://github.com/rust-lang/futures-rs>
+    Copyright (c) 2016 Alex Crichton
+    Copyright (c) 2017 The Tokio Authors
+
+    heck <https://github.com/withoutboats/heck>
+    unicode-segmentation <https://github.com/unicode-rs/unicode-segmentation>
+    unicode-xid <https://github.com/unicode-rs/unicode-xid>
+    Copyright (c) 2015 The Rust Project Developers
+
+    libc <https://github.com/rust-lang/libc>
+    Copyright (c) 2014-2020 The Rust Project Developers
+
+    muldiv <https://github.com/sdroege/rust-muldiv>
+    Copyright (c) 2017 Sebastian Dröge <sebastian@centricular.com>
+
+    murmur3 <https://github.com/stusmall/murmur3>
+    Copyright (c) 2016 Stu Small
+
+    pin-utils <https://github.com/rust-lang-nursery/pin-utils>
+    Copyright (c) 2018 The pin-utils authors
+
+    pretty-hex <https://github.com/wolandr/pretty-hex>
+    Copyright (c) 2018 Andrei Volnin
+
+    proc-macro-error <https://gitlab.com/CreepySkeleton/proc-macro-error>
+    proc-macro-error-attr <https://gitlab.com/CreepySkeleton/proc-macro-error>
+    Copyright (c) 2019-2020 CreepySkeleton
+
+    quote <https://github.com/dtolnay/quote>
+    Copyright (c) 2016 The Rust Project Developers
+
+    slab <https://github.com/tokio-rs/slab>
+    Copyright (c) 2019 Carl Lerche
+
+    smallvec <https://github.com/servo/rust-smallvec>
+    Copyright (c) 2018 The Servo Project Developers
+
+    anyhow <https://github.com/dtolnay/anyhow>
+    glib <https://github.com/gtk-rs/gtk-rs-core>
+    once_cell <https://github.com/matklad/once_cell>
+    paste <https://github.com/dtolnay/paste>
+    pin-project-lite <https://github.com/taiki-e/pin-project-lite>
+    proc-macro-crate <https://github.com/bkchr/proc-macro-crate>
+    serde <https://github.com/serde-rs/serde>
+    syn <https://github.com/dtolnay/syn>
+    thiserror <https://github.com/dtolnay/thiserror>
+    thiserror-impl <https://github.com/dtolnay/thiserror>
+
+    Permission is hereby granted, free of charge, to any person obtaining a copy
+    of this software and associated documentation files (the "Software"), to deal
+    in the Software without restriction, including without limitation the rights
+    to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+    copies of the Software, and to permit persons to whom the Software is
+    furnished to do so, subject to the following conditions:
+
+    The above copyright notice and this permission notice shall be included in
+    all copies or substantial portions of the Software.
+
+    THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+    IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+    FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT.  IN NO EVENT SHALL THE
+    AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+    LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+    OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
+    THE SOFTWARE.
+
+---- ---- ---- ----
+
+Trademarks & Non-Affiliation:
+
+    Pisco is an independent open-source project by buntatoes and is not
+    affiliated with, endorsed by, or sponsored by Valve Corporation, Microsoft
+    Corporation, The Khronos Group Inc., the Alliance for Open Media, VideoLAN,
+    the GStreamer project, Adobe Inc., Red Hat, Inc., Google LLC, Advanced
+    Micro Devices, Inc., NVIDIA Corporation, or Intel Corporation.
+    Vulkan, SPIR-V, and OpenXR are trademarks or registered trademarks of
+    The Khronos Group Inc. Steam, Steam Play, SteamVR, and Proton are
+    trademarks or registered trademarks of Valve Corporation. Windows, DirectX,
+    Direct3D, DXGI, and SAPI are trademarks or registered trademarks of
+    Microsoft Corporation. AV1 is a trademark of the Alliance for Open Media.
+    dav1d is a project of VideoLAN. Metric-compatible font families bundled
+    under the SIL Open Font License are independent open fonts and are not
+    affiliated with proprietary font vendors.

@@ -1,0 +1,13 @@
+*.sc linguist-detectable=false
+*.SC linguist-detectable=false
+*.k linguist-detectable=false
+*.K linguist-detectable=false
+fonts/** linguist-vendored=true linguist-detectable=false
+
+*.zig linguist-language=Zig linguist-detectable=true
+build.zig.zon linguist-language=Zig linguist-detectable=true
+
+# Upstream auto-generated C/C++ ABI thunks and tracked file lists
+vrclient_x64/** linguist-generated=true
+wineopenxr/** linguist-generated=true
+proton_3.7_tracked_files linguist-generated=true

@@ -1,0 +1,39 @@
+[submodule "Vodka"]
+	path = Vodka
+	url = https://github.com/buntatoes/vodka.git
+	branch = unstable
+[submodule "fonts/liberation-fonts"]
+	path = fonts/liberation-fonts
+	url = https://github.com/liberationfonts/liberation-fonts
+[submodule "gstreamer"]
+	path = gstreamer
+	url = https://github.com/GStreamer/gstreamer.git
+[submodule "gst-orc"]
+	path = gst-orc
+	url = https://github.com/GStreamer/orc.git
+[submodule "gst-plugins-rs"]
+	path = gst-plugins-rs
+	url = https://github.com/sdroege/gst-plugin-rs
+[submodule "libsoup"]
+	path = libsoup
+	url = https://github.com/GNOME/libsoup.git
+[submodule "bitters"]
+	path = bitters
+	url = https://github.com/buntatoes/bitters.git
+	branch = unstable
+[submodule "tonic"]
+	path = tonic
+	url = https://github.com/buntatoes/tonic.git
+	branch = unstable
+[submodule "coupe"]
+	path = coupe
+	url = https://github.com/buntatoes/coupe.git
+	branch = main
+[submodule "potato"]
+	path = potato
+	url = https://github.com/buntatoes/potato.git
+	branch = main
+[submodule "tumbler"]
+	path = tumbler
+	url = https://github.com/buntatoes/tumbler.git
+	branch = main

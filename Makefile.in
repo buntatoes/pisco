@@ -1,0 +1,1056 @@
+# Enable secondary expansions, needed for font compilation rules
+.SECONDEXPANSION:
+
+SRC := $(abspath $(SRCDIR))
+OBJ := $(abspath $(CURDIR))
+
+ifeq ($(filter s,$(MAKEFLAGS)),s)
+MAKEFLAGS += --quiet --no-print-directory
+--quiet? := --quiet
+else
+MFLAGS += V=1 VERBOSE=1
+-v? := -v
+--verbose? := --verbose
+endif
+
+SHELL := /bin/bash
+
+##
+## General/global config
+##
+
+# We expect the configure script to conditionally set the following:
+#   SRCDIR          - Path to source
+#   BUILD_NAME      - Name of the build for manifests etc.
+#   STEAMRT_IMAGE   - Name of the docker image to use for building
+#
+TARGET_ARCH ?= x86_64
+ZIG_X86_64_CPU ?= x86_64_v2
+
+ifeq ($(TARGET_ARCH),x86_64)
+	STEAMRT_IMAGE ?= registry.gitlab.steamos.cloud/proton/steamrt4/sdk/x86_64:4.0.20260714.251823-0
+	ZIG_CPU_OPT := -Dcpu=$(ZIG_X86_64_CPU)
+else ifeq ($(TARGET_ARCH),arm64)
+	STEAMRT_IMAGE ?= registry.gitlab.steamos.cloud/proton/steamrt4/sdk/arm64-llvm:4.0.20260714.251823-0
+	ZIG_CPU_OPT :=
+else
+	ARCHS := $(error Unknown TARGET_ARCH=$(TARGET_ARCH))
+endif
+
+ifeq ($(SRCDIR),)
+	foo := $(error SRCDIR not set, do not include Makefile.in directly, run ./configure.sh to generate Makefile)
+endif
+
+SOURCE_DATE_EPOCH ?= $(shell date +%s)
+MFLAGS += BASE_SOURCE_DATE_EPOCH=$(SOURCE_DATE_EPOCH)
+unexport SOURCE_DATE_EPOCH
+
+DST_BASE := $(OBJ)/dist
+DST_DIR := $(DST_BASE)/files
+DST_LIBDIR := $(DST_DIR)/lib
+DIST_PREFIX := $(DST_DIR)/share/default_pfx/
+DIST_PREFIX_ARM64 := $(DST_DIR)/share/default_pfx_arm64/
+DIST_VERSION := $(DST_BASE)/version
+DEPLOY_DIR := ./deploy
+REDIST_DIR := ./redist
+
+i386_CFLAGS    := -mstackrealign -march=nocona -mtune=core-avx2 -mfpmath=sse
+x86_64_CFLAGS  := -mcmodel=small -march=nocona -mtune=core-avx2 -mfpmath=sse
+aarch64_CFLAGS := -march=armv8.2-a -mtune=cortex-x3
+arm64ec_CFLAGS := -march=armv8.2-a -mtune=cortex-x3
+
+CFLAGS  = -O2 -fwrapv -fno-strict-aliasing
+CFLAGS += -ggdb -ffunction-sections -fdata-sections -fno-omit-frame-pointer
+CFLAGS += -ffile-prefix-map=$(CCACHE_BASEDIR)=.
+
+ifneq ($(SUPPRESS_WARNINGS),)
+	CFLAGS += -w
+endif
+
+$(DST_DIR):
+	mkdir -p $@
+
+ifeq ($(CONTAINER),1) # inside the container
+
+HOST_ARCH := $(shell uname -m)
+ARCHS := i386-windows x86_64-windows
+
+TARGET_ARCH ?= x86_64
+
+ifeq ($(TARGET_ARCH),x86_64)
+	ARCHS += i386-unix x86_64-unix
+else ifeq ($(TARGET_ARCH),arm64)
+	ARCHS += aarch64-unix aarch64-windows arm64ec-windows
+else
+	ARCHS := $(error Unknown TARGET_ARCH=$(TARGET_ARCH))
+endif
+
+unix_ARCHS = $(subst -unix,,$(filter %-unix,$(ARCHS)))
+windows_ARCHS = $(subst -windows,,$(filter %-windows,$(ARCHS)))
+
+i386_SOURCE_DATE_EPOCH := $(BASE_SOURCE_DATE_EPOCH)
+x86_64_SOURCE_DATE_EPOCH := $(shell expr $(BASE_SOURCE_DATE_EPOCH) - 10)
+aarch64_SOURCE_DATE_EPOCH := $(shell expr $(BASE_SOURCE_DATE_EPOCH) - 20)
+arm64ec_SOURCE_DATE_EPOCH := $(shell expr $(BASE_SOURCE_DATE_EPOCH) - 30)
+
+ifeq ($(shell cc --version|grep 'clang'),)
+	# GCC-specific flags
+	# required because SteamRT's GCC14 statically links with libstdc++ and this
+	# avoids re-exporting of its symbols in every .so created this way
+	CFLAGS += -Wl,--exclude-libs=libstdc++.a
+	TOOLCHAIN_PREFIX :=
+	OBJCOPY_FLAGS  := -p
+	MINGW_TYPE := gcc
+else
+	# CLANG-specific flags
+	TOOLCHAIN_PREFIX := llvm-
+	OBJCOPY_FLAGS  :=
+	MINGW_TYPE := clang
+	# TODO: move this to a configure option
+endif
+
+OBJCOPY := $(TOOLCHAIN_PREFIX)objcopy
+
+ifneq ($(UNSTRIPPED_BUILD),)
+    STRIP :=
+    INSTALL_PROGRAM_FLAGS :=
+    MESON_STRIP_ARG :=
+else
+    STRIP := $(TOOLCHAIN_PREFIX)strip
+    INSTALL_PROGRAM_FLAGS := -s
+    MESON_STRIP_ARG := --strip
+endif
+
+# all, all-dist and dist are basically synonyms
+.PHONY: all all-dist dist
+all: all-dist | $(DST_DIR)
+all-dist: | $(DST_DIR)
+dist: all
+
+J = $(patsubst -j%,%,$(filter -j%,$(MAKEFLAGS)))
+
+include $(SRC)/make/utility.mk
+include $(SRC)/make/rules-source.mk
+include $(SRC)/make/rules-common.mk
+include $(SRC)/make/rules-makedep.mk
+include $(SRC)/make/rules-meson.mk
+include $(SRC)/make/rules-cmake.mk
+include $(SRC)/make/rules-vodka-tools.mk
+include $(SRC)/make/rules-cargo.mk
+include $(SRC)/make/rules-zig.mk
+
+x86_64-unix_ZIG_ARGS ?= -Dcpu=$(ZIG_X86_64_CPU)
+
+
+##
+## tumbler (from-scratch Zig AV1 decoder exporting libdav1d C ABI)
+##
+
+AV1_DEP := tumbler
+
+$(eval $(call rules-source,tumbler,$(SRCDIR)/tumbler))
+$(eval $(call rules-zig,tumbler,i386,unix))
+$(eval $(call rules-zig,tumbler,x86_64,unix))
+$(eval $(call rules-zig,tumbler,aarch64,unix))
+
+
+##
+## libsoup
+##
+
+LIBSOUP_MESON_ARGS = \
+	-Ddocs=disabled \
+	-Dautobahn=disabled \
+	-Dtls_check=false
+
+$(eval $(call rules-source,libsoup,$(SRCDIR)/libsoup))
+$(eval $(call rules-meson,libsoup,i386,unix))
+$(eval $(call rules-meson,libsoup,x86_64,unix))
+$(eval $(call rules-meson,libsoup,aarch64,unix))
+
+
+##
+## gst-orc
+##
+
+GST_ORC_MESON_ARGS := \
+	-Dorc-test=disabled
+
+$(eval $(call rules-source,gst_orc,$(SRCDIR)/gst-orc))
+$(eval $(call rules-meson,gst_orc,i386,unix))
+$(eval $(call rules-meson,gst_orc,x86_64,unix))
+$(eval $(call rules-meson,gst_orc,aarch64,unix))
+
+
+##
+## gstreamer
+##
+
+GSTREAMER_MESON_ARGS := \
+	-Dgst_parse=false \
+	-Dbenchmarks=disabled \
+	-Dtools=disabled \
+	-Dbash-completion=disabled
+
+GSTREAMER_LDFLAGS = -lm
+GSTREAMER_DEPENDS = gst_orc
+
+$(eval $(call rules-source,gstreamer,$(SRCDIR)/gstreamer/subprojects/gstreamer))
+$(eval $(call rules-meson,gstreamer,i386,unix))
+$(eval $(call rules-meson,gstreamer,x86_64,unix))
+$(eval $(call rules-meson,gstreamer,aarch64,unix))
+
+
+##
+## coupe (pure-Zig libgraphene-1.0 compatible SIMD math library)
+##
+
+$(eval $(call rules-source,coupe,$(SRCDIR)/coupe))
+$(eval $(call rules-zig,coupe,i386,unix))
+$(eval $(call rules-zig,coupe,x86_64,unix))
+$(eval $(call rules-zig,coupe,aarch64,unix))
+
+
+##
+## gst-plugins-base
+##
+
+GST_BASE_MESON_ARGS := \
+	-Dauto_features=disabled \
+	-Dadder=enabled \
+	-Dapp=enabled \
+	-Daudioconvert=enabled \
+	-Daudioresample=enabled \
+	-Dogg=enabled \
+	-Dopus=enabled \
+	-Dpbtypes=enabled \
+	-Dplayback=enabled \
+	-Dtheora=enabled \
+	-Dtypefind=enabled \
+	-Dvideoconvertscale=enabled \
+	-Dvorbis=enabled \
+	-Dorc=enabled \
+	-Dx11=enabled \
+	-Dgl=enabled \
+	-Dgl-graphene=enabled \
+	-Dgl_platform=glx,egl \
+	--wrap-mode nodownload \
+
+GST_BASE_LDFLAGS = -lm
+GST_BASE_DEPENDS = gst_orc coupe gstreamer
+GST_BASE_HOST_DEPENDS = gst_orc
+
+$(eval $(call rules-source,gst_base,$(SRCDIR)/gstreamer/subprojects/gst-plugins-base))
+$(eval $(call rules-meson,gst_base,i386,unix))
+$(eval $(call rules-meson,gst_base,x86_64,unix))
+$(eval $(call rules-meson,gst_base,aarch64,unix))
+
+
+##
+## gst-plugins-good
+##
+
+GST_GOOD_MESON_ARGS := \
+	-Dapetag=enabled \
+	-Dauto_features=disabled \
+	-Daudioparsers=enabled \
+	-Dautodetect=enabled \
+	-Davi=enabled \
+	-Ddebugutils=enabled \
+	-Ddeinterlace=enabled \
+	-Dicydemux=enabled \
+	-Disomp4=enabled \
+	-Dmatroska=enabled \
+	-Dmpg123=enabled \
+	-Dvideobox=enabled \
+	-Dvideofilter=enabled \
+	-Dvpx=enabled \
+	-Dwavparse=enabled \
+	-Did3demux=enabled \
+	-Dsoup=enabled \
+	-Dorc=enabled
+
+GST_GOOD_DEPENDS = gst_orc gstreamer gst_base libsoup
+GST_GOOD_HOST_DEPENDS = gst_orc
+
+$(eval $(call rules-source,gst_good,$(SRCDIR)/gstreamer/subprojects/gst-plugins-good/))
+$(eval $(call rules-meson,gst_good,i386,unix))
+$(eval $(call rules-meson,gst_good,x86_64,unix))
+$(eval $(call rules-meson,gst_good,aarch64,unix))
+
+
+##
+## gst-plugins-rs
+##
+
+GST_PLUGINS_RS_CARGO_ARGS = \
+	-p gst-plugin-dav1d
+
+GST_PLUGINS_RS_DEPENDS = gst_orc gstreamer gst_base $(AV1_DEP)
+
+$(eval $(call rules-source,gst_plugins_rs,$(SRCDIR)/gst-plugins-rs))
+$(eval $(call rules-cargo,gst_plugins_rs,i386,unix))
+$(eval $(call rules-cargo,gst_plugins_rs,x86_64,unix))
+$(eval $(call rules-cargo,gst_plugins_rs,aarch64,unix))
+
+$(OBJ)/.gst_plugins_rs-x86_64-post-build:
+	mkdir -p $(GST_PLUGINS_RS_x86_64_DST)/lib/x86_64-linux-gnu/gstreamer-1.0/
+	cp -a $(GST_PLUGINS_RS_x86_64_OBJ)/x86_64-unknown-linux-gnu/release/libgstdav1d.so $(GST_PLUGINS_RS_x86_64_DST)/lib/x86_64-linux-gnu/gstreamer-1.0/
+	touch $@
+
+$(OBJ)/.gst_plugins_rs-i386-post-build:
+	mkdir -p $(GST_PLUGINS_RS_i386_DST)/lib/i386-linux-gnu/gstreamer-1.0/
+	cp -a $(GST_PLUGINS_RS_i386_OBJ)/i686-unknown-linux-gnu/release/libgstdav1d.so $(GST_PLUGINS_RS_i386_DST)/lib/i386-linux-gnu/gstreamer-1.0/
+	touch $@
+
+$(OBJ)/.gst_plugins_rs-aarch64-post-build:
+	mkdir -p $(GST_PLUGINS_RS_aarch64_DST)/lib/aarch64-linux-gnu/gstreamer-1.0/
+	cp -a $(GST_PLUGINS_RS_aarch64_OBJ)/aarch64-unknown-linux-gnu/release/libgstdav1d.so $(GST_PLUGINS_RS_aarch64_DST)/lib/aarch64-linux-gnu/gstreamer-1.0/
+	touch $@
+
+
+##
+## potato (pure-Zig Linux XR 1.1 loader exporting libopenxr_loader)
+##
+
+$(eval $(call rules-source,potato,$(SRCDIR)/potato))
+$(eval $(call rules-zig,potato,i386,unix))
+$(eval $(call rules-zig,potato,x86_64,unix))
+$(eval $(call rules-zig,potato,aarch64,unix))
+
+
+##
+## steam.exe (native Zig cross-compiled PE + vodka-build --builtin)
+##
+
+STEAMEXE_DEPENDS = vodka
+
+$(eval $(call create-rules-common,steamexe,STEAMEXE,i386,unix))
+$(eval $(call create-rules-common,steamexe,STEAMEXE,x86_64,unix))
+$(eval $(call create-rules-common,steamexe,STEAMEXE,aarch64,unix))
+
+$(OBJ)/.steamexe-source $(OBJ)/.steamexe-post-source $(OBJ)/.steamexe-i386-configure $(OBJ)/.steamexe-x86_64-configure $(OBJ)/.steamexe-aarch64-configure:
+	touch $@
+
+$(OBJ)/.steamexe-i386-build: $(OBJ)/.vodka-build
+	@echo ":: installing native Zig steam.exe (i386)..." >&2
+	mkdir -p $(STEAMEXE_i386_DST)/lib/vodka/i386-windows
+	cp -a $(SRCDIR)/zig-out/windows/i386-windows/steam.exe $(STEAMEXE_i386_DST)/lib/vodka/i386-windows/steam.exe
+	$(call make-builtin,$(STEAMEXE_i386_DST)/lib/vodka/i386-windows/steam.exe)
+	touch $@
+
+$(OBJ)/.steamexe-x86_64-build: $(OBJ)/.vodka-build
+	@echo ":: installing native Zig steam.exe (x86_64)..." >&2
+	mkdir -p $(STEAMEXE_x86_64_DST)/lib/vodka/x86_64-windows
+	cp -a $(SRCDIR)/zig-out/windows/x86_64-windows/steam.exe $(STEAMEXE_x86_64_DST)/lib/vodka/x86_64-windows/steam.exe
+	$(call make-builtin,$(STEAMEXE_x86_64_DST)/lib/vodka/x86_64-windows/steam.exe)
+	touch $@
+
+$(OBJ)/.steamexe-aarch64-build: $(OBJ)/.vodka-build
+	@echo ":: installing native Zig steam.exe (aarch64)..." >&2
+	mkdir -p $(STEAMEXE_aarch64_DST)/lib/vodka/aarch64-windows
+	cp -a $(SRCDIR)/zig-out/windows/aarch64-windows/steam.exe $(STEAMEXE_aarch64_DST)/lib/vodka/aarch64-windows/steam.exe
+	$(call make-builtin,$(STEAMEXE_aarch64_DST)/lib/vodka/aarch64-windows/steam.exe)
+	touch $@
+
+
+##
+## Vodka (standalone Zig + inline-assembly Windows compatibility runtime)
+##
+
+VODKA_ORIGIN := $(SRCDIR)/Vodka
+VODKA_ZIG_OUT := $(VODKA_ORIGIN)/zig-out
+
+.PHONY: vodka
+vodka: $(OBJ)/.vodka-build
+
+$(OBJ)/.vodka-build: | $(DST_DIR)
+	@echo ":: building standalone Vodka runtime (Zig + inline assembly)..." >&2
+	cd $(VODKA_ORIGIN) && zig build -Doptimize=ReleaseSafe -Dglibc-compat=true $(ZIG_CPU_OPT)
+	mkdir -p $(DST_DIR)/bin $(DST_DIR)/lib $(DST_DIR)/share
+	cp -a $(VODKA_ZIG_OUT)/bin/* $(DST_DIR)/bin/
+	cp -a $(VODKA_ZIG_OUT)/lib/libvodka_*.so $(DST_DIR)/lib/ 2>/dev/null || true
+	cp -a $(VODKA_ZIG_OUT)/lib/libvodkawayland.so $(DST_DIR)/lib/ 2>/dev/null || true
+	cp -a $(VODKA_ZIG_OUT)/lib/vodka $(DST_DIR)/lib/
+	cp -a $(VODKA_ZIG_OUT)/share/vodka $(DST_DIR)/share/
+	touch $@
+
+all-dist: vodka
+
+
+##
+## Bitters (standalone Zig Direct3D 8/9/10/11 & DXGI to Vulkan 1.4 layer)
+##
+
+BITTERS_ORIGIN := $(SRCDIR)/bitters
+BITTERS_ZIG_OUT := $(BITTERS_ORIGIN)/zig-out
+BITTERS_DST := $(DST_LIBDIR)/vodka/bitters
+
+.PHONY: bitters
+bitters: $(OBJ)/.bitters-build
+
+$(OBJ)/.bitters-build: | $(DST_DIR)
+	@echo ":: building Bitters Direct3D/DXGI PE DLLs (Zig)..." >&2
+	cd $(BITTERS_ORIGIN) && zig build -Doptimize=ReleaseSafe $(ZIG_CPU_OPT)
+	mkdir -p $(BITTERS_DST)/x86_64-windows $(BITTERS_DST)/i386-windows $(BITTERS_DST)/aarch64-windows
+	cp -a $(BITTERS_ZIG_OUT)/lib/bitters/x86_64-windows/*.dll $(BITTERS_DST)/x86_64-windows/
+	cp -a $(BITTERS_ZIG_OUT)/lib/bitters/i386-windows/*.dll $(BITTERS_DST)/i386-windows/
+	cp -a $(BITTERS_ZIG_OUT)/lib/bitters/aarch64-windows/*.dll $(BITTERS_DST)/aarch64-windows/
+	rm -rf $(BITTERS_DST)/version
+	echo "$(shell git -C $(SRCDIR) submodule status -- bitters || echo no-git-repo-info)" > $(BITTERS_DST)/version
+	touch $@
+
+all-dist: bitters
+
+
+##
+## Tonic (standalone Zig SAPI 5 speech synthesis & finite-grammar voice-command engine)
+##
+
+TONIC_ORIGIN := $(SRCDIR)/tonic
+TONIC_ZIG_OUT := $(TONIC_ORIGIN)/zig-out
+TONIC_DST := $(DST_LIBDIR)/vodka/tonic
+
+.PHONY: tonic
+tonic: $(OBJ)/.tonic-build
+
+$(OBJ)/.tonic-build: | $(DST_DIR)
+	@echo ":: building Tonic SAPI 5 PE DLLs and native library (Zig)..." >&2
+	cd $(TONIC_ORIGIN) && zig build -Doptimize=ReleaseSafe -Dglibc-compat=true $(ZIG_CPU_OPT)
+	mkdir -p $(TONIC_DST)/x86_64-windows $(TONIC_DST)/i386-windows $(TONIC_DST)/aarch64-windows $(DST_DIR)/bin $(DST_LIBDIR)
+	cp -a $(TONIC_ZIG_OUT)/lib/tonic/x86_64-windows/sapi.dll $(TONIC_DST)/x86_64-windows/
+	cp -a $(TONIC_ZIG_OUT)/lib/tonic/i386-windows/sapi.dll $(TONIC_DST)/i386-windows/
+	cp -a $(TONIC_ZIG_OUT)/lib/tonic/aarch64-windows/sapi.dll $(TONIC_DST)/aarch64-windows/
+	cp -a $(TONIC_ZIG_OUT)/lib/libtonic.so $(DST_LIBDIR)/ 2>/dev/null || true
+	cp -a $(TONIC_ZIG_OUT)/bin/tonic $(DST_DIR)/bin/ 2>/dev/null || true
+	rm -rf $(TONIC_DST)/version
+	echo "$(shell git -C $(SRCDIR) submodule status -- tonic || echo no-git-repo-info)" > $(TONIC_DST)/version
+	touch $@
+
+all-dist: tonic
+
+
+##
+## BattlEye Bridge
+##
+
+
+ifneq ($(wildcard $(SRCDIR)/battleye-bridge/.*),)
+
+BATTLEYE_DEPENDS = vodka
+
+$(eval $(call rules-source,battleye,$(SRCDIR)/battleye-bridge))
+$(eval $(call rules-makedep,battleye,i386))
+$(eval $(call rules-makedep,battleye,x86_64))
+
+endif
+
+##
+## EasyAntiCheat Bridge
+##
+
+ifneq ($(wildcard $(SRCDIR)/eac-bridge/.*),)
+
+EAC_DEPENDS = vodka
+
+$(eval $(call rules-source,eac,$(SRCDIR)/eac-bridge))
+$(eval $(call create-rules-common,eac,EAC,x86_64,unix))
+$(eval $(call create-rules-common,eac,EAC,i386,unix))
+
+
+$(OBJ)/.eac-x86_64-build:
+	@echo ":: building eac-x86_64..." >&2
+	rsync -arx "$(EAC_SRC)/" "$(EAC_x86_64_OBJ)/"
+	env $(EAC_x86_64_ENV) \
+	$(MAKE) -C "$(EAC_x86_64_OBJ)" VODKA_OBJ="$(VODKA_ZIG_OUT)" HOST="x86_64-w64-mingw32" CROSSCXX="x86_64-w64-mingw32-g++" BIT="64"
+	mkdir -p $(OBJ)/dist-eac/v2/lib/x86_64-linux-gnu
+	$(call install-strip,$(EAC_x86_64_OBJ)/easyanticheat.so,$(OBJ)/dist-eac/v2/lib/x86_64-linux-gnu)
+	$(call install-strip,$(EAC_x86_64_OBJ)/easyanticheat.dll,$(OBJ)/dist-eac/v2/lib/x86_64-linux-gnu)
+	cp $(OBJ)/dist-eac/v2/lib/x86_64-linux-gnu/easyanticheat.so $(OBJ)/dist-eac/v2/lib/x86_64-linux-gnu/easyanticheat_x64.so
+	cp $(OBJ)/dist-eac/v2/lib/x86_64-linux-gnu/easyanticheat.dll $(OBJ)/dist-eac/v2/lib/x86_64-linux-gnu/easyanticheat_x64.dll
+	touch $@
+
+$(OBJ)/.eac-i386-build:
+	@echo ":: building eac-i386..." >&2
+	rsync -arx "$(EAC_SRC)/" "$(EAC_i386_OBJ)/"
+	env $(EAC_i386_ENV) \
+	$(MAKE) -C "$(EAC_i386_OBJ)" VODKA_OBJ="$(VODKA_ZIG_OUT)" HOST="i686-w64-mingw32" CROSSCXX="i686-w64-mingw32-g++" BIT="32"
+	mkdir -p $(OBJ)/dist-eac/v2/lib32
+	$(call install-strip,$(EAC_i386_OBJ)/easyanticheat.so,$(OBJ)/dist-eac/v2/lib32)
+	$(call install-strip,$(EAC_i386_OBJ)/easyanticheat.dll,$(OBJ)/dist-eac/v2/lib32)
+	mv $(OBJ)/dist-eac/v2/lib32/easyanticheat.so $(OBJ)/dist-eac/v2/lib32/easyanticheat_x86.so
+	mv $(OBJ)/dist-eac/v2/lib32/easyanticheat.dll $(OBJ)/dist-eac/v2/lib32/easyanticheat_x86.dll
+	touch $@
+
+endif
+
+##
+## Windows Symbol Store creation (native Zig)
+##
+
+$(eval $(call create-rules-common,symstore,SYMSTORE,x86_64,unix))
+
+$(OBJ)/.symstore-source $(OBJ)/.symstore-post-source $(OBJ)/.symstore-x86_64-configure:
+	touch $@
+
+$(OBJ)/.symstore-x86_64-build:
+	@echo ":: installing native Zig symstore helper..." >&2
+	mkdir -p "$(SYMSTORE_x86_64_OBJ)"
+	cp -a "$(SRCDIR)/zig-out/bin/symstore" "$(SYMSTORE_x86_64_OBJ)/symstore"
+	touch $@
+
+.PHONY: symstore-tarball
+symstore-tarball:
+	mkdir -p $(OBJ)/symstore/$(BUILD_NAME)
+	$(SYMSTORE_x86_64_OBJ)/symstore --skip-managed $(DST_BASE) $(OBJ)/symstore/$(BUILD_NAME)
+	cd $(OBJ)/symstore/$(BUILD_NAME) && zip -r ../$(BUILD_NAME)-symstore.zip . >& /dev/null
+
+##
+## Media
+##
+
+DIST_MEDIA := $(DST_DIR)/share/media
+$(DIST_MEDIA):
+	mkdir -p $@
+	cp $(SRCDIR)/media/blank.mkv $@
+	cp $(SRCDIR)/media/blank.mka $@
+	cp $(SRCDIR)/media/blank.ptna $@
+
+all-dist: $(DIST_MEDIA)
+
+##
+## Fonts
+##
+
+.PHONY: fonts
+
+FONTS := $(SRCDIR)/fonts
+FONTS_OBJ := ./obj-fonts
+ALT_FONTS_OBJ := $(FONTS_OBJ)/alt
+
+FONTFORGE = fontforge -quiet
+FONTSCRIPT = $(FONTS)/scripts/generatefont.pe
+MERGEFONTSSCRIPT = $(FONTS)/scripts/mergefonts.pe
+
+LIBERATION_SRCDIR = $(FONTS)/liberation-fonts/src
+SOURCE_HAN_SANS_SRCDIR = $(FONTS)/source-han-sans
+UME_DIR = $(FONTS)/ume
+
+msyh.ttf_CIDFONT = $(SOURCE_HAN_SANS_SRCDIR)/Regular/cidfont.ps.OTC.SC
+msyh.ttf_FEATURES = $(SOURCE_HAN_SANS_SRCDIR)/Regular/features.OTC.SC
+msyh.ttf_SEQUENCES = $(SOURCE_HAN_SANS_SRCDIR)/SourceHanSans_CN_sequences.txt
+msyh.ttf_UNISOURCE = $(SOURCE_HAN_SANS_SRCDIR)/UniSourceHanSansCN-UTF32-H
+msyh.ttf_MENUNAMEDB = $(FONTS)/patches/YaHei-FontMenuNameDB
+msyh.ttf = $(FONTS_OBJ)/source-han/msyh.ttf
+
+msyhbd.ttf_CIDFONT = $(SOURCE_HAN_SANS_SRCDIR)/Bold/cidfont.ps.OTC.SC
+msyhbd.ttf_FEATURES = $(SOURCE_HAN_SANS_SRCDIR)/Bold/features.OTC.SC
+msyhbd.ttf_SEQUENCES = $(SOURCE_HAN_SANS_SRCDIR)/SourceHanSans_CN_sequences.txt
+msyhbd.ttf_UNISOURCE = $(SOURCE_HAN_SANS_SRCDIR)/UniSourceHanSansCN-UTF32-H
+msyhbd.ttf_MENUNAMEDB = $(FONTS)/patches/YaHeiBold-FontMenuNameDB
+msyhbd.ttf = $(FONTS_OBJ)/source-han/msyhbd.ttf
+
+simsun.ttf_CIDFONT = $(SOURCE_HAN_SANS_SRCDIR)/Regular/cidfont.ps.OTC.SC
+simsun.ttf_FEATURES = $(SOURCE_HAN_SANS_SRCDIR)/Regular/features.OTC.SC
+simsun.ttf_SEQUENCES = $(SOURCE_HAN_SANS_SRCDIR)/SourceHanSans_CN_sequences.txt
+simsun.ttf_UNISOURCE = $(SOURCE_HAN_SANS_SRCDIR)/UniSourceHanSansCN-UTF32-H
+simsun.ttf_MENUNAMEDB = $(FONTS)/patches/SimSun-FontMenuNameDB
+simsun.ttf = $(FONTS_OBJ)/source-han/simsun.ttf
+
+nsimsun.ttf_CIDFONT = $(SOURCE_HAN_SANS_SRCDIR)/Regular/cidfont.ps.OTC.SC
+nsimsun.ttf_FEATURES = $(SOURCE_HAN_SANS_SRCDIR)/Regular/features.OTC.SC
+nsimsun.ttf_SEQUENCES = $(SOURCE_HAN_SANS_SRCDIR)/SourceHanSans_CN_sequences.txt
+nsimsun.ttf_UNISOURCE = $(SOURCE_HAN_SANS_SRCDIR)/UniSourceHanSansCN-UTF32-H
+nsimsun.ttf_MENUNAMEDB = $(FONTS)/patches/NSimSun-FontMenuNameDB
+nsimsun.ttf = $(FONTS_OBJ)/source-han/nsimsun.ttf
+
+msgothic.ttf_FONT = $(UME_DIR)/ume-tgo4.ttf
+msgothic.ttf_NAMETABLE_PATCH = $(FONTS)/patches/UmeGothic-nametable.patch
+msgothic.ttf = $(FONTS_OBJ)/ume-gothic/msgothic.ttf
+
+mspgothic.ttf_FONT = $(UME_DIR)/ume-pgo4.ttf
+mspgothic.ttf_NAMETABLE_PATCH = $(FONTS)/patches/UmePGothic-nametable.patch
+mspgothic.ttf = $(FONTS_OBJ)/ume-gothic/mspgothic.ttf
+
+msuigothic.ttf_FONT = $(UME_DIR)/ume-ugo4.ttf
+msuigothic.ttf_NAMETABLE_PATCH = $(FONTS)/patches/UmeUIGothic-nametable.patch
+msuigothic.ttf = $(FONTS_OBJ)/ume-gothic/msuigothic.ttf
+
+malgun.ttf_CIDFONT = $(SOURCE_HAN_SANS_SRCDIR)/Regular/cidfont.ps.OTC.K
+malgun.ttf_FEATURES = $(SOURCE_HAN_SANS_SRCDIR)/Regular/features.OTC.K
+malgun.ttf_SEQUENCES = $(SOURCE_HAN_SANS_SRCDIR)/SourceHanSans_KR_sequences.txt
+malgun.ttf_UNISOURCE = $(SOURCE_HAN_SANS_SRCDIR)/UniSourceHanSansKR-UTF32-H
+malgun.ttf_MENUNAMEDB = $(FONTS)/patches/Malgun-FontMenuNameDB
+malgun.ttf = $(FONTS_OBJ)/source-han/malgun.ttf
+
+simsun.ttc = $(FONTS_OBJ)/source-han/simsun.ttc
+msgothic.ttc = $(FONTS_OBJ)/ume-gothic/msgothic.ttc
+
+noto_sans.ttf = $(FONTS)/noto/NotoSans-Regular.ttf
+noto_sans_arabic.ttf = $(FONTS)/noto/NotoSansArabic-Regular.ttf
+noto_sans_armenian.ttf = $(FONTS)/noto/NotoSansArmenian-Regular.ttf
+noto_sans_bengali.ttf = $(FONTS)/noto/NotoSansBengali-Regular.ttf
+noto_sans_bengaliui.ttf = $(FONTS)/noto/NotoSansBengaliUI-Regular.ttf
+noto_sans_chakma.ttf = $(FONTS)/noto/NotoSansChakma-Regular.ttf
+noto_sans_coptic.ttf = $(FONTS)/noto/NotoSansCoptic-Regular.ttf
+noto_sans_devanagariui.ttf = $(FONTS)/noto/NotoSansDevanagariUI-Regular.ttf
+noto_sans_georgian.ttf = $(FONTS)/noto/NotoSansGeorgian-Regular.ttf
+noto_sans_gujarati.ttf = $(FONTS)/noto/NotoSansGujarati-Regular.ttf
+noto_sans_gujaratiui.ttf = $(FONTS)/noto/NotoSansGujaratiUI-Regular.ttf
+noto_sans_gurmukhiui.ttf = $(FONTS)/noto/NotoSansGurmukhiUI-Regular.ttf
+noto_sans_hebrew.ttf = $(FONTS)/noto/NotoSansHebrew-Regular.ttf
+noto_sans_kannadaui.ttf = $(FONTS)/noto/NotoSansKannadaUI-Regular.ttf
+noto_sans_khmer.ttf = $(FONTS)/noto/NotoSansKhmer-Regular.ttf
+noto_sans_malayalamui.ttf = $(FONTS)/noto/NotoSansMalayalamUI-Regular.ttf
+noto_sans_math.ttf = $(FONTS)/noto/NotoSansMath-Regular.ttf
+noto_sans_meeteimayek.ttf = $(FONTS)/noto/NotoSansMeeteiMayek-Regular.ttf
+noto_sans_mono.ttf = $(FONTS)/noto/NotoSansMono-Regular.ttf
+noto_sans_olchiki.ttf = $(FONTS)/noto/NotoSansOlChiki-Regular.ttf
+noto_sans_oriyaui.ttf = $(FONTS)/noto/NotoSansOriyaUI-Regular.ttf
+noto_sans_sinhalaui.ttf = $(FONTS)/noto/NotoSansSinhalaUI-Regular.ttf
+noto_sans_sorasompeng.ttf = $(FONTS)/noto/NotoSansSoraSompeng-Regular.ttf
+noto_sans_symbols.ttf = $(FONTS)/noto/NotoSansSymbols-Regular.ttf
+noto_sans_symbols2.ttf = $(FONTS)/noto/NotoSansSymbols2-Regular.ttf
+noto_sans_tamil.ttf = $(FONTS)/noto/NotoSansTamil-Regular.ttf
+noto_sans_tamilui.ttf = $(FONTS)/noto/NotoSansTamilUI-Regular.ttf
+noto_sans_teluguui.ttf = $(FONTS)/noto/NotoSansTeluguUI-Regular.ttf
+noto_sans_thaana.ttf = $(FONTS)/noto/NotoSansThaana-Regular.ttf
+noto_sans_thai.ttf = $(FONTS)/noto/NotoSansThai-Regular.ttf
+# Unfortunately Tibetan only exists as Serif
+noto_serif_tibetan.ttf = $(FONTS)/noto/NotoSerifTibetan-Regular.ttf
+
+micross.ttf = $(FONTS_OBJ)/micross.ttf
+nirmala.ttf = $(FONTS_OBJ)/nirmala.ttf
+alt_arial.ttf = $(ALT_FONTS_OBJ)/arial.ttf
+lucon.ttf = $(FONTS_OBJ)/lucon.ttf
+
+#The use of "Arial" here is for compatibility with programs that require that exact string. This font is not Arial.
+arial_NAMES := "Arial" "Arial" "Arial"
+arial_ORIG := LiberationSans-Regular
+#The use of "Arial" here is for compatibility with programs that require that exact string. This font is not Arial.
+arialbd_NAMES := "Arial-Bold" "Arial" "Arial Bold"
+arialbd_ORIG := LiberationSans-Bold
+#The use of "Times New Roman" here is for compatibility with programs that require that exact string. This font is not Times New Roman.
+times_NAMES := "TimesNewRoman" "Times New Roman" "Times New Roman"
+times_ORIG := LiberationSerif-Regular
+#The use of "Georgia" here is for compatibility with programs that require that exact string. This font is not Georgia.
+georgia_NAMES := "Georgia" "Georgia" "Georgia"
+georgia_ORIG := LiberationSerif-Regular
+#The use of "Courier New" here is for compatibility with programs that require that exact string. This font is not Courier New.
+cour_NAMES := "CourierNew" "Courier New" "Courier New"
+cour_ORIG := LiberationMono-Regular
+LiberationMono-Regular_PATCH := $(FONTS)/patches/LiberationMono-Regular.patch
+#The use of "Courier New" here is for compatibility with programs that require that exact string. This font is not Courier New.
+courbd_NAMES := "CourierNewPS-BoldMT" "Courier New" "Courier New Bold"
+courbd_ORIG := LiberationMono-Bold
+
+$(FONTS_OBJ):
+	mkdir -p $@
+
+$(ALT_FONTS_OBJ):
+	mkdir -p $@
+
+$(FONTS_OBJ)/%.ttf: $(FONTS_OBJ)/$$($$(*)_ORIG).sfd $(FONTSCRIPT) | $(FONTS_OBJ)
+	$(FONTFORGE) -script $(FONTSCRIPT) $< $($(*)_NAMES) $@
+
+$(FONTS_OBJ)/%.sfd: $(LIBERATION_SRCDIR)/%.sfd | $(FONTS_OBJ)
+	patch $< -o $@ $(firstword $($(*)_PATCH) /dev/null)
+
+fonts: $(FONTS_OBJ)/arial.ttf
+fonts: $(FONTS_OBJ)/arialbd.ttf
+fonts: $(FONTS_OBJ)/georgia.ttf
+fonts: $(FONTS_OBJ)/times.ttf
+fonts: $(FONTS_OBJ)/cour.ttf
+fonts: $(FONTS_OBJ)/courbd.ttf
+
+#The use of "YaHei" for compatibility with programs that require that exact string. This font is not Microsoft YaHei.
+$(FONTS_OBJ)/source-han/%.ttf: $$(%.ttf_CIDFONT) $$(%.ttf_FEATURES) $$(%.ttf_SEQUENCES) $$(%.ttf_UNISOURCE) $$(%.ttf_MENUNAMEDB)
+	mkdir -p $(FONTS_OBJ)/source-han
+	# Do not immediately create the target file, so that make is interrupted
+	# it will restart again
+	afdko makeotfexe -f $($(notdir $@)_CIDFONT) -omitMacNames -ff $($(notdir $@)_FEATURES) \
+		-lic ADOBE -mf $($(notdir $@)_MENUNAMEDB) -r -nS -cs 25 -ch $($(notdir $@)_UNISOURCE) \
+		-ci $($(notdir $@)_SEQUENCES) -o $@.tmp
+	afdko tx -cff +S -no_futile $($(notdir $@)_CIDFONT) $@.cff
+	# sftnedit uses a hardcoded temporary file in the local directory, so we have
+	# to run it in a dedicated temporary directory to prevent concurrent instances
+	# to step onto each other's feet
+	(TEMP_DIR=`mktemp -d` && cd $$TEMP_DIR && afdko sfntedit -a CFF=$(abspath $($(notdir $@)).cff) $(abspath $@.tmp) && rm -fr $$TEMP_DIR)
+	if [ "$(notdir $@)" = "msyh.ttf" ] || [ "$(notdir $@)" = "msyhbd.ttf" ]; then \
+		afdko otf2ttf -o $@.tmp.ttf $@.tmp; \
+		mv -f $@.tmp.ttf $@.tmp; \
+	fi
+	mv $@.tmp $@
+
+$(FONTS_OBJ)/ume-gothic/%.ttf: $$(%.ttf_FONT) $$(%.ttf_NAMETABLE_PATCH)
+	mkdir -p $(FONTS_OBJ)/ume-gothic
+	ttx -o $(FONTS_OBJ)/ume-gothic/$(notdir $(basename $($(notdir $@)_NAMETABLE_PATCH))).ttx -t name $($(notdir $@)_FONT)
+	patch $(FONTS_OBJ)/ume-gothic/$(notdir $(basename $($(notdir $@)_NAMETABLE_PATCH))).ttx $($(notdir $@)_NAMETABLE_PATCH)
+	ttx -o $@ -m $($(notdir $@)_FONT) $(FONTS_OBJ)/ume-gothic/$(notdir $(basename $($(notdir $@)_NAMETABLE_PATCH))).ttx
+
+$(simsun.ttc): $(simsun.ttf) $(nsimsun.ttf)
+	afdko otf2otc -o $@.tmp $^
+	afdko otf2ttf -o $@ $@.tmp
+	rm $@.tmp
+
+$(msgothic.ttc): $(msgothic.ttf) $(mspgothic.ttf) $(msuigothic.ttf)
+	afdko otf2otc -o $@ $^
+
+FONT_MERGE_BIN := $(SRCDIR)/zig-out/bin/font_merge
+
+$(micross.ttf): $(FONT_MERGE_BIN) $(noto_sans.ttf) $(noto_sans_arabic.ttf) $(noto_sans_armenian.ttf) $(noto_sans_bengali.ttf) $(noto_sans_coptic.ttf) \
+		$(noto_sans_georgian.ttf) $(noto_sans_gujarati.ttf) $(noto_sans_hebrew.ttf) $(noto_sans_khmer.ttf) $(noto_sans_tamil.ttf) \
+		$(noto_sans_thaana.ttf) $(noto_sans_thai.ttf) $(noto_sans_math.ttf) $(noto_sans_symbols.ttf) $(noto_sans_mono.ttf)
+	$(FONT_MERGE_BIN) $(noto_sans.ttf) $(noto_sans_arabic.ttf) $(noto_sans_armenian.ttf) $(noto_sans_bengali.ttf) \
+		$(noto_sans_coptic.ttf) $(noto_sans_georgian.ttf) $(noto_sans_gujarati.ttf) $(noto_sans_hebrew.ttf) $(noto_sans_khmer.ttf) \
+		$(noto_sans_tamil.ttf) $(noto_sans_thaana.ttf) $(noto_sans_thai.ttf) $(noto_sans_math.ttf) $(noto_sans_symbols.ttf) $(noto_sans_mono.ttf) \
+		"MicrosoftSansSerif" "Microsoft Sans Serif" "Regular" $(FONTS)/ranges/micross $(micross.ttf)
+
+$(nirmala.ttf): $(FONT_MERGE_BIN) $(noto_sans.ttf) $(noto_sans_chakma.ttf) $(noto_sans_bengaliui.ttf) $(noto_sans_devanagariui.ttf) $(noto_sans_gujaratiui.ttf) $(noto_sans_gurmukhiui.ttf) \
+		$(noto_sans_kannadaui.ttf) $(noto_sans_malayalamui.ttf) $(noto_sans_meeteimayek.ttf) $(noto_sans_olchiki.ttf) $(noto_sans_oriyaui.ttf) \
+		$(noto_sans_sinhalaui.ttf) $(noto_sans_sorasompeng.ttf) $(noto_sans_tamilui.ttf) $(noto_sans_teluguui.ttf) $(noto_serif_tibetan.ttf) $(noto_sans_math.ttf) \
+		$(noto_sans_symbols2.ttf)
+	$(FONT_MERGE_BIN) $(noto_sans.ttf) $(noto_sans_chakma.ttf) $(noto_sans_bengaliui.ttf) $(noto_sans_devanagariui.ttf) $(noto_sans_gujaratiui.ttf) \
+		$(noto_sans_gurmukhiui.ttf) $(noto_sans_kannadaui.ttf) $(noto_sans_malayalamui.ttf) $(noto_sans_meeteimayek.ttf) $(noto_sans_olchiki.ttf) \
+		$(noto_sans_oriyaui.ttf) $(noto_sans_sinhalaui.ttf) $(noto_sans_sorasompeng.ttf) $(noto_sans_tamilui.ttf) $(noto_sans_teluguui.ttf) \
+		$(noto_serif_tibetan.ttf) $(noto_sans_math.ttf) $(noto_sans_symbols2.ttf) "NirmalaUI" "Nirmala UI" "Regular" $(FONTS)/ranges/nirmala $(nirmala.ttf)
+
+$(alt_arial.ttf): $(FONT_MERGE_BIN) $(noto_sans.ttf) $(noto_sans_arabic.ttf) $(noto_sans_hebrew.ttf) $(noto_sans_armenian.ttf) $(noto_sans_coptic.ttf) \
+		$(noto_sans_math.ttf) $(noto_sans_symbols.ttf) $(noto_sans_symbols2.ttf) $(noto_sans_mono.ttf) | $(ALT_FONTS_OBJ)
+	$(FONT_MERGE_BIN) $(noto_sans.ttf) $(noto_sans_arabic.ttf) $(noto_sans_hebrew.ttf) $(noto_sans_armenian.ttf) $(noto_sans_coptic.ttf) \
+		$(noto_sans_math.ttf) $(noto_sans_symbols.ttf) $(noto_sans_symbols2.ttf) $(noto_sans_mono.ttf) "Arial" "Arial" "Regular" $(FONTS)/ranges/arial $(alt_arial.ttf)
+
+$(lucon.ttf): $(FONT_MERGE_BIN) $(noto_sans_mono.ttf) $(noto_sans_math.ttf) $(noto_sans_symbols.ttf) $(noto_sans_symbols2.ttf)
+	$(FONT_MERGE_BIN) $(noto_sans_mono.ttf) $(noto_sans_math.ttf) $(noto_sans_symbols.ttf) $(noto_sans_symbols2.ttf) "LucidaConsole" "Lucida Console" "Regular" $(FONTS)/ranges/lucon $(lucon.ttf)
+
+fonts: $(msyh.ttf)
+fonts: $(msyhbd.ttf)
+fonts: $(simsun.ttc)
+fonts: $(msgothic.ttc)
+fonts: $(malgun.ttf)
+fonts: $(micross.ttf)
+fonts: $(nirmala.ttf)
+fonts: $(alt_arial.ttf)
+fonts: $(lucon.ttf)
+
+DIST_FONTS := $(DST_DIR)/share/fonts
+$(DIST_FONTS): fonts
+	mkdir -p $@
+	cp $(FONTS_OBJ)/*.ttf "$@"
+	cp $(FONTS_OBJ)/source-han/msyh.ttf "$@"
+	cp $(FONTS_OBJ)/source-han/msyhbd.ttf "$@"
+	cp $(FONTS_OBJ)/source-han/simsun.ttc "$@"
+	cp $(FONTS_OBJ)/ume-gothic/msgothic.ttc "$@"
+	cp $(FONTS_OBJ)/source-han/malgun.ttf "$@"
+	cp -r $(FONTS_OBJ)/alt "$@"
+
+all-dist: $(DIST_FONTS)
+
+
+##
+## Gecko
+##
+
+GECKO_VER := 2.47.4
+GECKO_i386_TARBALL := vodka-gecko-$(GECKO_VER)-x86.tar.xz
+GECKO_x86_64_TARBALL := vodka-gecko-$(GECKO_VER)-x86_64.tar.xz
+GECKO_DST := $(DST_DIR)/share/vodka/gecko
+
+$(OBJ)/.gecko-i386-dist: $(SRC)/contrib/$(GECKO_i386_TARBALL)
+	mkdir -p $(GECKO_DST)
+	rm -rf $(GECKO_DST)/vodka-gecko-$(GECKO_VER)-x86
+	tar --no-same-owner -xf $< -C $(GECKO_DST)
+	touch $@
+
+$(OBJ)/.gecko-x86_64-dist: $(SRC)/contrib/$(GECKO_x86_64_TARBALL)
+	mkdir -p $(GECKO_DST)
+	rm -rf $(GECKO_DST)/vodka-gecko-$(GECKO_VER)-x86_64
+	tar --no-same-owner -xf $< -C $(GECKO_DST)
+	touch $@
+
+all-dist: $(OBJ)/.gecko-i386-dist $(OBJ)/.gecko-x86_64-dist
+
+
+##
+## vodka-mono
+##
+
+VODKAMONO_VER := 11.3.0
+VODKAMONO_x86_64_TARBALL := vodka-mono-$(VODKAMONO_VER)-x86.tar.xz
+VODKAMONO_aarch64_TARBALL := vodka-mono-$(VODKAMONO_VER)-arm64.tar.xz
+ifeq ($(TARGET_ARCH),arm64)
+VODKAMONO_TARBALL := $(VODKAMONO_aarch64_TARBALL)
+else
+VODKAMONO_TARBALL := $(VODKAMONO_x86_64_TARBALL)
+endif
+DIST_VODKAMONO_DIR := $(DST_DIR)/share/vodka/mono
+DIST_VODKAMONO := $(OBJ)/.vodka-mono-dist
+
+$(DIST_VODKAMONO): $(SRC)/contrib/$(VODKAMONO_TARBALL)
+	mkdir -p $(DIST_VODKAMONO_DIR)
+	rm -rf $(DIST_VODKAMONO_DIR)/vodka-mono-$(VODKAMONO_VER)
+	tar --no-same-owner -xf $< -C $(DIST_VODKAMONO_DIR)
+	rm -f $(DIST_VODKAMONO_DIR)/vodka-mono; ln -s vodka-mono-$(VODKAMONO_VER) $(DIST_VODKAMONO_DIR)/vodka-mono
+	touch $@
+
+all-dist: $(DIST_VODKAMONO)
+
+
+
+
+
+##
+## ICU
+##
+
+ICU_VER := 6.8.2
+ICU_x86_64_DIST_DIR := $(DST_LIBDIR)/vodka/icu/x86_64-windows
+ICU_x86_64_TARBALL := icu-$(ICU_VER)-x86_64.tar.xz
+ICU_i386_DIST_DIR := $(DST_LIBDIR)/vodka/icu/i386-windows
+ICU_i386_TARBALL := icu-$(ICU_VER)-x86.tar.xz
+ICU_aarch64_DIST_DIR := $(DST_LIBDIR)/vodka/icu/aarch64-windows
+ICU_aarch64_TARBALL := icu-$(ICU_VER)-x86_64.tar.xz # TODO: Build ICU for arm64(ec/x).
+
+$(OBJ)/.icu-x86_64-dist: $(SRC)/icu/$(ICU_x86_64_TARBALL)
+	mkdir -p $(ICU_x86_64_DIST_DIR)
+	rm -rf $(ICU_x86_64_DIST_DIR)/*.dll
+	tar --no-same-owner -xf $< -C $(ICU_x86_64_DIST_DIR)
+	touch $@
+
+$(OBJ)/.icu-i386-dist: $(SRC)/icu/$(ICU_i386_TARBALL)
+	mkdir -p $(ICU_i386_DIST_DIR)
+	rm -rf $(ICU_i386_DIST_DIR)/*.dll
+	tar --no-same-owner -xf $< -C $(ICU_i386_DIST_DIR)
+	touch $@
+
+$(OBJ)/.icu-aarch64-dist: $(SRC)/icu/$(ICU_aarch64_TARBALL)
+	mkdir -p $(ICU_aarch64_DIST_DIR)
+	rm -rf $(ICU_aarch64_DIST_DIR)/*.dll
+	tar --no-same-owner -xf $< -C $(ICU_aarch64_DIST_DIR)
+	touch $@
+
+all-dist: $(OBJ)/.icu-x86_64-dist $(OBJ)/.icu-i386-dist
+
+ifneq ($(findstring aarch64,$(unix_ARCHS)),)
+all-dist: $(OBJ)/.icu-aarch64-dist
+endif
+
+
+##
+## default_pfx
+##
+
+default_pfx: vodka gst_good gst_plugins_rs steamexe bitters tonic
+	find $(DST_LIBDIR)/vodka -type f -execdir chmod a-w '{}' '+'
+	rm -rf $(abspath $(DIST_PREFIX))
+	rm -rf $(abspath $(DIST_PREFIX_ARM64))
+ifneq ($(findstring x86_64,$(unix_ARCHS)),)
+	$(SRCDIR)/zig-out/bin/default_pfx $(abspath $(DIST_PREFIX)) $(abspath $(DST_DIR)) 0
+endif
+ifneq ($(findstring aarch64,$(unix_ARCHS)),)
+	$(SRCDIR)/zig-out/bin/default_pfx $(abspath $(DIST_PREFIX_ARM64)) $(abspath $(DST_DIR)) 1
+endif
+
+all-dist: default_pfx
+
+
+##
+## toolmanifest.vdf
+##
+
+TOOLMANIFEST_VDF_SRC := toolmanifest_x86_64.vdf
+DIST_TOOLMANIFEST := $(addprefix $(DST_BASE)/,toolmanifest.vdf)
+$(DIST_TOOLMANIFEST): $(addprefix $(SRCDIR)/,$(TOOLMANIFEST_VDF_SRC))
+	cp -a $< $@
+
+all-dist: $(DIST_TOOLMANIFEST)
+
+
+##
+## compatibilitytool.vdf
+##
+
+COMPAT_MANIFEST_TEMPLATE := $(SRCDIR)/compatibilitytool.vdf.template
+DIST_COMPAT_MANIFEST := $(DST_BASE)/compatibilitytool.vdf
+INTERNAL_TOOL_NAME ?= $(BUILD_NAME)-proton
+$(DIST_COMPAT_MANIFEST): $(COMPAT_MANIFEST_TEMPLATE) | $(DST_DIR)
+	sed -r -e 's|##BUILD_NAME##|$(BUILD_NAME)|' -e 's|##INTERNAL_TOOL_NAME##|$(INTERNAL_TOOL_NAME)|' $< > $@
+
+all-dist: $(DIST_COMPAT_MANIFEST)
+
+
+##
+## licenses / patents
+##
+
+LICENSE := $(SRCDIR)/dist.LICENSE
+DIST_LICENSE := $(DST_BASE)/LICENSE
+$(DIST_LICENSE): $(LICENSE)
+	cp -a $< $@
+
+APACHE_LICENSE := $(SRCDIR)/LICENSE.APACHE-2.0
+DIST_APACHE_LICENSE := $(DST_BASE)/LICENSE.APACHE-2.0
+$(DIST_APACHE_LICENSE): $(APACHE_LICENSE)
+	cp -a $< $@
+
+OFL_LICENSE := $(SRCDIR)/fonts/liberation-fonts/LICENSE
+DIST_OFL_LICENSE := $(DST_BASE)/LICENSE.OFL
+$(DIST_OFL_LICENSE): $(OFL_LICENSE)
+	cp -a $< $@
+
+AV1_PATENTS := $(SRCDIR)/tumbler/PATENTS.AV1
+DIST_AV1_PATENTS := $(DST_BASE)/PATENTS.AV1
+$(DIST_AV1_PATENTS): $(AV1_PATENTS)
+	cp -a $< $@
+
+LGPL21_LICENSE := $(SRCDIR)/gstreamer/subprojects/gstreamer/COPYING
+DIST_LGPL21_LICENSE := $(DST_BASE)/LICENSE.LGPL-2.1
+$(DIST_LGPL21_LICENSE): $(LGPL21_LICENSE)
+	cp -a $< $@
+
+LGPL20_LICENSE := $(SRCDIR)/libsoup/COPYING
+DIST_LGPL20_LICENSE := $(DST_BASE)/LICENSE.LGPL-2.0
+$(DIST_LGPL20_LICENSE): $(LGPL20_LICENSE)
+	cp -a $< $@
+
+all-dist: $(DIST_LICENSE) $(DIST_APACHE_LICENSE) $(DIST_OFL_LICENSE) $(DIST_AV1_PATENTS) $(DIST_LGPL21_LICENSE) $(DIST_LGPL20_LICENSE)
+
+
+##
+## pisco (static Go launcher), user_settings, etc.
+##
+
+PISCO_BIN_TARGET := $(DST_BASE)/pisco
+$(PISCO_BIN_TARGET): $(SRCDIR)/zig-out/bin/pisco | $(DST_DIR)
+	cp -a $< $@
+	ln -sf pisco $(DST_BASE)/proton
+
+USER_SETTINGS_JSON_TARGET := $(addprefix $(DST_BASE)/,user_settings.sample.json)
+$(USER_SETTINGS_JSON_TARGET): $(addprefix $(SRCDIR)/,user_settings.sample.json)
+
+DIST_COPY_TARGETS := $(USER_SETTINGS_JSON_TARGET)
+
+$(DIST_COPY_TARGETS): | $(DST_DIR)
+	cp -a $(SRCDIR)/$(notdir $@) $@
+
+all-dist: $(PISCO_BIN_TARGET) $(DIST_COPY_TARGETS)
+
+all-dist:
+	echo `date '+%s'` `GIT_DIR=$(abspath $(SRCDIR)/.git) git describe --tags` > $(DIST_VERSION)
+
+
+##
+## make deploy
+##
+
+STEAMPIPE_FIXUPS_BIN := $(SRCDIR)/zig-out/bin/steampipe_fixups
+
+.PHONY: deploy
+deploy: all
+	mkdir -p $(DEPLOY_DIR) && \
+	rsync --delete --exclude compatibilitytool.vdf -arx $(DST_BASE)/ $(DEPLOY_DIR)
+	cp -a $(STEAMPIPE_FIXUPS_BIN) $(DEPLOY_DIR)/steampipe_fixups
+	$(STEAMPIPE_FIXUPS_BIN) process $(DEPLOY_DIR)
+
+
+##
+## make redist
+##
+
+.PHONY: redist
+redist: all
+	mkdir -p $(REDIST_DIR)
+	rsync --delete -arx $(DST_BASE)/ $(REDIST_DIR)
+
+
+##
+## make module=$dllname module[32,64]
+##
+
+.PHONY: module32 module64 module
+
+module32: vodka
+	cd $(VODKA_ORIGIN) && zig build -Doptimize=ReleaseSafe -Dglibc-compat=true $(ZIG_CPU_OPT)
+
+module64: vodka
+	cd $(VODKA_ORIGIN) && zig build -Doptimize=ReleaseSafe -Dglibc-compat=true $(ZIG_CPU_OPT)
+
+module: vodka
+
+###############################
+else # outside of the container
+###############################
+
+J := $(shell nproc)
+
+# If CC is coming from make's defaults or nowhere, use our own default.  Otherwise respect environment.
+CCACHE_ENV := $(patsubst %,-e %,$(shell env|cut -d= -f1|grep '^CCACHE_'))
+ifeq ($(ENABLE_CCACHE),1)
+	export CCACHE_DIR := $(if $(CCACHE_DIR),$(CCACHE_DIR),$(HOME)/.ccache)
+	override DOCKER_OPTS := -v $(CCACHE_DIR):$(CCACHE_DIR)$(CONTAINER_MOUNT_OPTS) $(CCACHE_ENV) -e CCACHE_DIR=$(CCACHE_DIR) $(DOCKER_OPTS)
+else
+	export CCACHE_DISABLE := 1
+	override DOCKER_OPTS := $(CCACHE_ENV) -e CCACHE_DISABLE=1 $(DOCKER_OPTS)
+endif
+
+export CARGO_HOME := $(if $(CARGO_HOME),$(CARGO_HOME),$(HOME)/.cargo)
+override DOCKER_OPTS := -v $(CARGO_HOME):$(CARGO_HOME)$(CONTAINER_MOUNT_OPTS) -e CARGO_HOME=$(CARGO_HOME) $(DOCKER_OPTS)
+
+ifneq ($(ROOTLESS_CONTAINER),1)
+	override DOCKER_OPTS := -e HOME -e USER -e USERID=$(shell id -u) -u $(shell id -u):$(shell id -g) $(DOCKER_OPTS)
+endif
+
+ifeq ($(CONTAINER_ENGINE),)
+	CONTAINER_ENGINE := docker
+endif
+
+DOCKER_BASE = $(CONTAINER_ENGINE) run --rm -v $(SRC):$(SRC)$(CONTAINER_MOUNT_OPTS) -v $(OBJ):$(OBJ)$(CONTAINER_MOUNT_OPTS) \
+                -w $(OBJ) -e MAKEFLAGS \
+                $(DOCKER_OPTS) $(STEAMRT_IMAGE)
+
+ZIG_TARGET := $(if $(filter arm64,$(TARGET_ARCH)),aarch64,x86_64)-linux-gnu
+
+.PHONY: zig-tools
+zig-tools:
+	cd $(SRC) && zig build -Doptimize=ReleaseSafe -Dglibc-compat=true -Dwith-opus=false -Dtarget=$(ZIG_TARGET) $(ZIG_CPU_OPT)
+
+.PHONY: dist deploy redist symstore-tarball
+.DEFAULT dist deploy redist symstore-tarball: zig-tools
+	if [ "$(ENABLE_CCACHE)" -eq "1" ]; then mkdir -p $(CCACHE_DIR); fi
+	mkdir -p $(CARGO_HOME)
+	$(DOCKER_BASE) $(MAKE) -j$(J) $(filter -j%,$(MAKEFLAGS)) -f $(firstword $(MAKEFILE_LIST)) $(MFLAGS) $(MAKEOVERRIDES) CONTAINER=1 $@
+
+
+.PHONY: test-container
+test-container:
+	@echo >&2 ":: Testing container"
+	$(DOCKER_BASE) /bin/bash -c "echo Hello World!"
+
+.PHONY: get-steamrt-image
+get-steamrt-image:
+	echo $(STEAMRT_IMAGE)
+
+STEAM_DIR := $(HOME)/.steam/root
+.PHONY: install
+install: all
+	if [ ! -d $(STEAM_DIR) ]; then echo >&2 "!! "$(STEAM_DIR)" does not exist, cannot install"; return 1; fi
+	mkdir -p $(STEAM_DIR)/compatibilitytools.d/$(BUILD_NAME)
+	rsync --delete -arx $(DST_BASE)/* $(STEAM_DIR)/compatibilitytools.d/$(BUILD_NAME)
+	@echo "Installed Proton to "$(STEAM_DIR)/compatibilitytools.d/$(BUILD_NAME)
+	@echo "You may need to restart Steam to select this tool"
+
+
+.PHONY: help targets
+help: targets
+targets:
+	$(info make                   - create a normal proton build in dist/)
+	$(info make install           - install the proton build locally in $(STEAM_DIR))
+	$(info make deploy            - create a build ready to be uploaded to steamworks in deploy/)
+	$(info make redist            - create an easily sharable proton redistributable in redist/)
+	$(info make module=xyz module - build the selected vodka dll)
+
+
+.PHONY: default
+default: all
+.DEFAULT_GOAL := default
+endif
