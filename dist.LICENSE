@@ -1,7 +1,7 @@
 Pisco
 Copyright (c) 2026 buntatoes
 
-Original Pisco Zig components (including inlined Campari, Cask, and Decant),
+Original Pisco Go and Zig components (including inlined Campari, Cask, and Decant),
 the Vodka standalone runtime (including inlined Ouzo and Pumpkin), the Bitters
 graphics layer (including inlined Soju and Schnapps), the Tonic speech engine,
 the Coupe SIMD math library, the Potato XR loader and bridge, and the Tumbler

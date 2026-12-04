@@ -12,14 +12,17 @@ This list tracks games tested and verified under **Pisco** (using **Vodka**, **B
 | **Planned** | Queued on the Pisco bring-up roadmap (coming soon); compatibility testing has not started yet. |
 | **Broken** | Not maintained due to anti-cheat blockers, or not planned for work in the future. |
 
-## Verified Titles
+## Tracked Titles (Verified & In Progress)
 
 | Game | Steam AppID | Engine / API | Status | Notes |
 | :--- | :--- | :--- | :--- | :--- |
 | **9 Kings** | `2784470` | Unity (Direct3D 11) | **Playable** | Verified end-to-end gameplay, rendering, input, audio, late-game performance, and clean exit. |
-| **Deep Rock Galactic** | `548430` | Unreal Engine 4 (Direct3D 11) | **In Progress** | Full 3D Space Rig and UI rendering live-verified at 0 unique `VK_LAYER_KHRONOS_validation` errors via Bitters D3D11 → Vulkan (structured buffer/TGSM stride preservation, `sample_c` depth-compare reflection + `D16_UNORM` dummy depth fallback, and GPU-ordered `vkCmdCopyBuffer` UAV/buffer paths) plus Vodka unified `GDI32!DeleteObject` region cleanup and synchronous `SetWindowPos` geometry sync restoring Welcome Screen and ESC menu mouse clicks; full gameplay and audio verification remain in progress. |
-| **Phasmophobia** | `739630` | Unity 6 (Direct3D 11) | **In Progress** | Launches past startup and renders GPU frames via Bitters `IDXGISwapChain2`/`3` → Vulkan; resolution/fullscreen behavior, gameplay, and SAPI 5 voice bring-up are under active testing. |
 | **Balatro** | `2379780` | LÖVE / Love2D (OpenGL) | **Playable** | Verified end-to-end gameplay, multi-monitor 1080p/4K OpenGL rendering via Vodka's WGL→GLX bridge, LuaJIT low-2GB allocator, OpenAL WASAPI audio, Steam Auto-Cloud save sync, and clean exit. *(Note: On mixed-DPI Wayland desktops under XWayland, the Steam Overlay renders at the compositor's scaled XWayland resolution.)* |
+| **Deep Rock Galactic** | `548430` | Unreal Engine 4 (Direct3D 11) | **In Progress** | Full 3D Space Rig and UI rendering live-verified on Bitters D3D11 → Vulkan (0 unique `VK_LAYER_KHRONOS_validation` errors, structured buffer/TGSM stride preservation, `sample_c` depth-compare reflection + `D16_UNORM` dummy depth fallback, and GPU-ordered `vkCmdCopyBuffer` UAV/buffer paths) plus Vodka unified `GDI32!DeleteObject` cleanup and synchronous `SetWindowPos` geometry sync restoring Welcome Screen and ESC menu mouse clicks; recent SPIR-V `Invariant` `SV_Position`, PS interpolation qualifiers, Vulkan Sync2 RAW CB/VB/IB barriers, in-flight buffer staging, and multi-mip/DSV tracking fixes deployed to address texture flickering; full gameplay and audio verification remain in progress. |
+| **Phasmophobia** | `739630` | Unity 6 (Direct3D 11) | **In Progress** | Boots to Main Menu and renders GPU frames via Bitters `IDXGISwapChain2`/`3` → Vulkan; recent Vodka concurrent WASAPI `IAudioClient` isolation, `IAudioCaptureClient`, WinMM `waveOut` caps + `CALLBACK_FUNCTION`, atomic Winsock2 `WSASendTo`/`WSARecvFrom`, `WM_CREATE` `CREATESTRUCT`, and `USER32!SetClassLongPtrW/A` fixes deployed for Vivox/singleplayer bring-up; singleplayer entry, gameplay, and SAPI 5 voice remain under active testing. |
+| **Kletka** | `1699480` | Unreal Engine 5 (Direct3D 11 & 12) | **In Progress** | Under active bring-up and compatibility testing. |
+| **Hunt: Showdown** | `594650` | CryEngine (Direct3D 12) | **In Progress** | Under active bring-up and compatibility testing. *(Note: Online multiplayer uses anti-cheat — see the anti-cheat caution notice below and in [README.md](../README.md).)* |
+| **Lethal Company** | `1966720` | Unity (Direct3D 11) | **In Progress** | Under active bring-up and compatibility testing. |
 
 ## Planned Titles (Roadmap)
 

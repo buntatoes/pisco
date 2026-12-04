@@ -1,4 +1,4 @@
-Copyright (c) 2026, buntatoes (Pisco Zig components including inlined Campari/Cask/Decant, Vodka runtime, Bitters graphics layer, Tonic speech engine, Coupe SIMD math library, Potato XR loader and bridge, and Tumbler AV1 decoder — Apache License 2.0, see LICENSE.APACHE-2.0)
+Copyright (c) 2026, buntatoes (Pisco Go and Zig components including inlined Campari/Cask/Decant, Vodka runtime, Bitters graphics layer, Tonic speech engine, Coupe SIMD math library, Potato XR loader and bridge, and Tumbler AV1 decoder — Apache License 2.0, see LICENSE.APACHE-2.0)
 Copyright (c) 2026, buntatoes (Pisco, Vodka, Bitters, Tonic, Coupe, Potato, and Tumbler names, wordmarks, and logos — All rights reserved)
 Copyright (c) 2018-2022, Valve Corporation (Upstream Proton components — see LICENSE.proton)
 All rights reserved.
@@ -6,8 +6,8 @@ All rights reserved.
 Redistribution and use of Pisco in source and binary forms is governed
 by a variety of licenses.
 
-Refer to LICENSE.APACHE-2.0 for Pisco's original Zig components
-(build.zig and zig/src/), Vodka's standalone runtime source
+Refer to LICENSE.APACHE-2.0 for Pisco's original Go and Zig components
+(go/, build.zig, and zig/src/), Vodka's standalone runtime source
 (Vodka/ submodule, see Vodka/LICENSE), Bitters' standalone Direct3D/DXGI
 to Vulkan layer (bitters/ submodule, see bitters/LICENSE), Tonic's
 standalone SAPI 5 speech engine (tonic/ submodule, see tonic/LICENSE),
