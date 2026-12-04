@@ -11,6 +11,7 @@ var AllProfiles = []GameFixProfile{
 	profile548430DRG,
 	profile739630Phasmophobia,
 	profile2379780Balatro,
+	profile374320DS3,
 }
 
 // ResolveForAppID returns the matching GameFixProfile or a zero generic profile.

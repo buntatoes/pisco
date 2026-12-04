@@ -632,8 +632,8 @@ func runArchChecks(projectsDir string) []checkResult {
 	// 2. Tier-1 Core zero-leak static lint (no game names/AppIDs in production Core files).
 	t0 = time.Now()
 	leakTokens := []string{
-		"548430", "2784470", "2379780", "739630",
-		"FSD-Win64", "9Kings", "Balatro", "Phasmophobia",
+		"548430", "2784470", "2379780", "739630", "374320",
+		"FSD-Win64", "9Kings", "Balatro", "Phasmophobia", "DarkSoulsIII",
 	}
 	coreDirs := []string{
 		filepath.Join(projectsDir, "bitters", "src", "d3d11"),
@@ -932,12 +932,6 @@ func runLiveGame(g gameSpec, piscoDir, steamClient string, timeoutOverride int, 
 	}
 
 	doneCh := make(chan error, 1)
-	go func() {
-		err := cmd.Wait()
-		_ = pw.Close()
-		doneCh <- err
-	}()
-
 	linesCh := make(chan string, 1024)
 	go func() {
 		sc := bufio.NewScanner(pr)
@@ -977,6 +971,13 @@ func runLiveGame(g gameSpec, piscoDir, steamClient string, timeoutOverride int, 
 			_ = syscall.Kill(-pgid, syscall.SIGKILL)
 		}()
 	}
+
+	go func() {
+		err := cmd.Wait()
+		stopGroup()
+		_ = pw.Close()
+		doneCh <- err
+	}()
 
 	deadline := time.NewTimer(time.Duration(timeout) * time.Second)
 	defer deadline.Stop()
@@ -1090,6 +1091,7 @@ func main() {
 		skipLive    = flag.Bool("skip-live", false, "Skip live game launch smoke checks")
 		visible     = flag.Bool("visible", false, "Show live game windows on the host desktop instead of running inside headless weston")
 		timeoutSec  = flag.Int("timeout", 0, "Override per-game live timeout in seconds")
+		minRunSec   = flag.Float64("min-run", 0, "Override minimum live run duration in seconds after milestone")
 		tailLines   = flag.Int("tail", 0, "Print last N output lines per live game")
 		jsonOut     = flag.String("json", "", "Write JSON summary report to path")
 		piscoDir    = flag.String("pisco-dir", defaultPiscoDir, "Deployed Pisco compatibility tool directory")
@@ -1140,12 +1142,13 @@ func main() {
 	}
 	if !*skipLive {
 		var liveEnv []string
+		var activeHS *headlessSession
 		if !*visible {
 			hs, err := startHeadlessWeston()
 			if err != nil {
 				fmt.Printf("[INFO] Headless weston unavailable (%v); falling back to host display\n", err)
 			} else {
-				defer hs.Close()
+				activeHS = hs
 				fmt.Printf("[INFO] Headless display active: weston (%s, WAYLAND_DISPLAY=%s, DISPLAY=%s, 1920x1080)\n", hs.renderer, hs.waylandDisplay, hs.x11Display)
 				liveEnv = append(liveEnv, hs.EnvOverrides()...)
 			}
@@ -1168,9 +1171,15 @@ func main() {
 			} else if !*runAll && g.Tier != "core" {
 				continue
 			}
+			if *minRunSec > g.MinRunSec {
+				g.MinRunSec = *minRunSec
+			}
 			r := runLiveGame(g, *piscoDir, *steamClient, *timeoutSec, liveEnv, *tailLines)
 			results = append(results, r)
 			printResult(r)
+		}
+		if activeHS != nil {
+			activeHS.Close()
 		}
 	}
 
