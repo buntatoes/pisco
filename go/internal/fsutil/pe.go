@@ -43,11 +43,38 @@ var vodkaBuiltinSymlinkSuffixes = []string{
 	"/lib64/vodka/x86_64-windows",
 }
 
+var foreignBuiltinSymlinkSuffixes = []string{
+	"/lib/wine/i386-unix",
+	"/lib/wine/i386-windows",
+	"/lib/wine/x86_64-unix",
+	"/lib/wine/x86_64-windows",
+	"/lib/wine/aarch64-unix",
+	"/lib/wine/aarch64-windows",
+	"/lib/wine",
+	"/lib/wine/fakedlls",
+	"/lib64/wine",
+	"/lib64/wine/fakedlls",
+	"/lib64/wine/x86_64-unix",
+	"/lib64/wine/x86_64-windows",
+}
+
 // DirnameEndsWithVodkaLibDir reports whether target's parent directory ends
 // with a known Vodka library directory suffix.
 func DirnameEndsWithVodkaLibDir(target string) bool {
 	dir := filepath.ToSlash(filepath.Dir(target))
 	for _, suffix := range vodkaBuiltinSymlinkSuffixes {
+		if strings.HasSuffix(dir, suffix) {
+			return true
+		}
+	}
+	return false
+}
+
+// DirnameEndsWithForeignLibDir reports whether target's parent directory ends
+// with a foreign Wine/Proton runtime library directory suffix.
+func DirnameEndsWithForeignLibDir(target string) bool {
+	dir := filepath.ToSlash(filepath.Dir(target))
+	for _, suffix := range foreignBuiltinSymlinkSuffixes {
 		if strings.HasSuffix(dir, suffix) {
 			return true
 		}
@@ -76,6 +103,36 @@ func IsVodkaBuiltinDLL(path string) bool {
 	tag := string(buf[0x40:n])
 	return strings.HasPrefix(tag, "Vodka placeholder DLL") ||
 		strings.HasPrefix(tag, "Vodka builtin DLL")
+}
+
+// IsForeignRuntimeBuiltinDLL reports whether path is a foreign Wine/Proton
+// builtin/placeholder DLL or symlink targeting a foreign runtime library directory.
+func IsForeignRuntimeBuiltinDLL(path string) bool {
+	if IsSymlink(path) {
+		if target, err := os.Readlink(path); err == nil {
+			if DirnameEndsWithForeignLibDir(target) {
+				return true
+			}
+		}
+	}
+	if !FileExists(path, true) {
+		return false
+	}
+	var buf [0x40 + 24]byte
+	n, err := ReadFilePrefix(path, buf[:])
+	if err != nil || n < 0x40+16 {
+		return false
+	}
+	tag := string(buf[0x40:n])
+	return strings.HasPrefix(tag, "Wine placeholder DLL") ||
+		strings.HasPrefix(tag, "Wine builtin DLL")
+}
+
+// IsReplaceableBuiltinDLL reports whether an existing file in a prefix may be
+// safely replaced by Vodka's builtin DLL during prefix setup/migration without
+// overwriting genuine native Windows redistributables.
+func IsReplaceableBuiltinDLL(path string) bool {
+	return IsVodkaBuiltinDLL(path) || IsForeignRuntimeBuiltinDLL(path)
 }
 
 // ParseDLLBitness returns 32 for PE32, 64 for PE32+, or 0 if not a valid PE image.

@@ -3,21 +3,16 @@
 //
 // Post-deploy regression gate for the Pisco / Vodka / Bitters / Tonic stack.
 //
-// Why this exists: fixing one Direct3D quirk without an automated regression gate is
-// like swatting a mosquito with a sledgehammer inside a porcelain museum — you'll feel
-// triumphant for three seconds until four completely unrelated games shit their pants
-// and catch fire in the next room. Run this before every deploy so nobody ships broken
-// garbage, and let it hide live launches inside headless Weston so it stops flashbanging
-// your desktop with fullscreen windows at 2 AM.
-//
 // Runs:
 //   1. Unit and contract test suites across pisco, vodka, bitters, and tonic (Go + Zig).
 //   2. Architecture gates: cross-repo profile parity and Tier-1 Core zero-leak static lint.
 //   3. Deployed binary ABI and artifact sync checks (zero AVX-512 zmm, GLIBC <= 2.31,
 //      3-way libvodka_ntdll.so sync, Bitters DLL sync).
-//   4. Live timed smoke launches of installed Steam Windows games via deployed Pisco
-//      (headless via Weston by default; pass --visible to show windows), auto-discovering
-//      Steam libraries from libraryfolders.vdf and appmanifest_*.acf.
+//   4. Live smoke launches via deployed Pisco. The default gate is the two canaries,
+//      9 Kings and Balatro. Deep Rock Galactic and Phasmophobia run with --bringup.
+//      The rest of the catalog runs with --all. Headless Weston is the default;
+//      pass --visible to show windows. Steam libraries come from libraryfolders.vdf
+//      and appmanifest_*.acf.
 
 package main
 
@@ -41,22 +36,28 @@ import (
 )
 
 type gameSpec struct {
-	Slug            string
-	Name            string
-	AppID           string
-	RelExe          string
-	Tier            string // "core" or "catalog"
-	SuccessPatterns []string
-	FailPatterns    []string
-	TimeoutSec      int
-	MinRunSec       float64
-	ProbePixels     bool
-	MinMeanLuma     int
-	MinNonBlackPct  int
-	MinColorBuckets int
-	Notes           string
-	AbsExe          string
-	SteamLib        string
+	Slug             string
+	Name             string
+	AppID            string
+	RelExe           string
+	Tier             string // "core", "bringup", or "catalog"
+	SuccessPatterns  []string
+	RequiredPatterns []string
+	FailPatterns     []string
+	TimeoutSec       int
+	MinRunSec        float64
+	ProbePixels      bool
+	MinMeanLuma      int
+	MinNonBlackPct   int
+	MinColorBuckets  int
+	MinPresentIndex  int
+	MinProbeFrame    int
+	MinSwapWidth     int
+	MinSwapHeight    int
+	LaunchEnv        []string
+	Notes            string
+	AbsExe           string
+	SteamLib         string
 }
 
 type frameProbeSample struct {
@@ -94,7 +95,47 @@ func parseFrameProbe(line string) (frameProbeSample, bool) {
 }
 
 func probeMeetsGate(s frameProbeSample, g gameSpec) bool {
+	if g.MinProbeFrame > 0 && s.Frame < g.MinProbeFrame {
+		return false
+	}
 	return s.MeanLuma >= g.MinMeanLuma && s.NonBlackPct >= g.MinNonBlackPct && s.Buckets >= g.MinColorBuckets
+}
+
+var presentIndexRe = regexp.MustCompile(`bitters-present-gpu #(\d+):`)
+var swapSizeRe = regexp.MustCompile(`vodka-gl: SwapBuffers #\d+ hdc=0x[0-9a-fA-F]+ win=0x[0-9a-fA-F]+ \((\d+)x(\d+)\)`)
+
+func parsePresentIndex(line string) (int, bool) {
+	m := presentIndexRe.FindStringSubmatch(line)
+	if len(m) != 2 {
+		return 0, false
+	}
+	n, err := strconv.Atoi(m[1])
+	if err != nil {
+		return 0, false
+	}
+	return n, true
+}
+
+func presentIndexIs(line string, frame int) bool {
+	n, ok := parsePresentIndex(line)
+	return ok && n == frame
+}
+
+func presentClearsMinimum(index, minFrame int) bool {
+	return minFrame > 0 && index >= minFrame
+}
+
+func parseSwapSize(line string) (int, int, bool) {
+	m := swapSizeRe.FindStringSubmatch(line)
+	if len(m) != 3 {
+		return 0, 0, false
+	}
+	w, errW := strconv.Atoi(m[1])
+	h, errH := strconv.Atoi(m[2])
+	if errW != nil || errH != nil {
+		return 0, 0, false
+	}
+	return w, h, true
 }
 
 type checkResult struct {
@@ -133,16 +174,14 @@ var ignoredAppIDs = map[string]bool{
 	"4628710": true, // Proton 11.0
 }
 
-// Core canary titles + known Steam catalog so contributors can smoke-test whatever
-// Windows games are sitting on their SSD without manually typing 47 executable paths
-// like a medieval monk copying tax ledgers by candlelight.
+// Known Steam titles. Default live gate is the core canaries. Bring-up titles
+// run with --bringup. Catalog titles run with --all.
 func defaultKnownGames() []gameSpec {
 	return []gameSpec{
-		// Core regression gates
-		{Slug: "9kings", Name: "9 Kings", AppID: "2784470", RelExe: "9 Kings/9Kings.exe", Tier: "core", SuccessPatterns: []string{`bitters-present-gpu #1:`}, FailPatterns: commonCrashPatterns, TimeoutSec: 25, MinRunSec: 4, ProbePixels: true, MinMeanLuma: 30, MinNonBlackPct: 50, MinColorBuckets: 20, Notes: "Unity 6 IL2CPP D3D11"},
-		{Slug: "balatro", Name: "Balatro", AppID: "2379780", RelExe: "Balatro/Balatro.exe", Tier: "core", SuccessPatterns: []string{`SteamInternal_SetMinidumpSteamID|Setting breakpad minidump AppID = 2379780|vodka-pe`}, FailPatterns: []string{`vodka-seh: unhandled`, `Segmentation fault`, `panic:`}, TimeoutSec: 18, MinRunSec: 4, Notes: "Love2D OpenGL"},
-		{Slug: "drg", Name: "Deep Rock Galactic", AppID: "548430", RelExe: "Deep Rock Galactic/FSD/Binaries/Win64/FSD-Win64-Shipping.exe", Tier: "core", SuccessPatterns: []string{`bitters-present-gpu #120:`}, FailPatterns: commonCrashPatterns, TimeoutSec: 30, MinRunSec: 4, ProbePixels: true, MinMeanLuma: 25, MinNonBlackPct: 50, MinColorBuckets: 50, Notes: "UE 4.27 D3D11"},
-		{Slug: "phasmophobia", Name: "Phasmophobia", AppID: "739630", RelExe: "Phasmophobia/Phasmophobia.exe", Tier: "core", SuccessPatterns: []string{`Loaded Level: Main Menu`}, FailPatterns: append(append([]string{}, commonCrashPatterns...), `RenderTexture\.Create failed: format unsupported for random writes`, `Curl error 6: getaddrinfo\(\) thread failed to start`), TimeoutSec: 45, MinRunSec: 4, ProbePixels: true, MinMeanLuma: 25, MinNonBlackPct: 50, MinColorBuckets: 40, Notes: "Unity 6 IL2CPP D3D11"},
+		{Slug: "9kings", Name: "9 Kings", AppID: "2784470", RelExe: "9 Kings/9Kings.exe", Tier: "core", FailPatterns: commonCrashPatterns, TimeoutSec: 25, MinRunSec: 4, ProbePixels: true, MinMeanLuma: 30, MinNonBlackPct: 50, MinColorBuckets: 20, MinPresentIndex: 30, MinProbeFrame: 2, Notes: "Unity 6 IL2CPP D3D11"},
+		{Slug: "balatro", Name: "Balatro", AppID: "2379780", RelExe: "Balatro/Balatro.exe", Tier: "core", RequiredPatterns: []string{`vodka-gl: createWglContext OK`, `vodka-gl: SwapBuffers #`}, FailPatterns: []string{`vodka-seh: unhandled`, `Segmentation fault`, `panic:`}, TimeoutSec: 18, MinRunSec: 4, MinSwapWidth: 640, MinSwapHeight: 480, Notes: "Love2D OpenGL"},
+		{Slug: "drg", Name: "Deep Rock Galactic", AppID: "548430", RelExe: "Deep Rock Galactic/FSD/Binaries/Win64/FSD-Win64-Shipping.exe", Tier: "bringup", SuccessPatterns: []string{`bitters-present-gpu #120:`}, FailPatterns: commonCrashPatterns, TimeoutSec: 30, MinRunSec: 4, ProbePixels: true, MinMeanLuma: 25, MinNonBlackPct: 50, MinColorBuckets: 50, Notes: "UE 4.27 D3D11"},
+		{Slug: "phasmophobia", Name: "Phasmophobia", AppID: "739630", RelExe: "Phasmophobia/Phasmophobia.exe", Tier: "bringup", SuccessPatterns: []string{`Loaded Level: Main Menu`}, FailPatterns: append(append([]string{}, commonCrashPatterns...), `RenderTexture\.Create failed: format unsupported for random writes`, `Curl error 6: getaddrinfo\(\) thread failed to start`), TimeoutSec: 45, MinRunSec: 4, ProbePixels: true, MinMeanLuma: 25, MinNonBlackPct: 50, MinColorBuckets: 40, Notes: "Unity 6 IL2CPP D3D11"},
 
 		// Full Steam library catalog
 		{Slug: "cuphead", Name: "Cuphead", AppID: "268910", RelExe: "Cuphead/Cuphead.exe", Tier: "catalog", SuccessPatterns: []string{`bitters-present-gpu #1:|bitters-d3d9|vodka-pe`}, FailPatterns: commonCrashPatterns, TimeoutSec: 22, MinRunSec: 4, Notes: "Unity"},
@@ -361,7 +400,8 @@ func runUnitTests(projectsDir string) []checkResult {
 		{name: "vodka (Zig)", dir: filepath.Join(projectsDir, "vodka"), cmd: []string{"zig", "build", "test"}},
 		{name: "bitters (Zig)", dir: filepath.Join(projectsDir, "bitters"), cmd: []string{"zig", "build", "test"}},
 		{name: "bitters GPU golden-pixel (Zig)", dir: filepath.Join(projectsDir, "bitters"), cmd: []string{"zig", "test", "--test-filter", "headless Vulkan", "-Odebug", "-lc", "-target", "x86_64-native", "-mcpu", "x86_64_v2", "src/contracts_test.zig"}},
-		{name: "tonic (Zig)", dir: filepath.Join(projectsDir, "tonic"), cmd: []string{"zig", "build", "test"}},
+		{name: "tonic (D / zig build)", dir: filepath.Join(projectsDir, "tonic"), cmd: []string{"zig", "build", "test"}},
+		{name: "coupe (V / zig build)", dir: filepath.Join(projectsDir, "coupe"), cmd: []string{"zig", "build", "test"}},
 	}
 	for _, s := range suites {
 		if st, err := os.Stat(s.dir); err != nil || !st.IsDir() {
@@ -439,12 +479,18 @@ func runABIChecks(piscoDir string) []checkResult {
 		filepath.Join(piscoDir, "pisco"),
 		filepath.Join(piscoDir, "files/bin/vodka-pe"),
 		filepath.Join(piscoDir, "files/lib/libvodka_ntdll.so"),
+		filepath.Join(piscoDir, "files/bin/tonic"),
+		filepath.Join(piscoDir, "files/lib/libtonic.so"),
+		filepath.Join(piscoDir, "files/lib/libgraphene-1.0.so.0"),
 	}
 	zigZmmTargets := []string{
 		filepath.Join(piscoDir, "files/bin/vodka-pe"),
 		filepath.Join(piscoDir, "files/lib/libvodka_ntdll.so"),
 		filepath.Join(piscoDir, "files/lib/vodka/bitters/x86_64-windows/d3d11.dll"),
 		filepath.Join(piscoDir, "files/lib/vodka/bitters/x86_64-windows/dxgi.dll"),
+		filepath.Join(piscoDir, "files/lib/vodka/tonic/x86_64-windows/sapi.dll"),
+		filepath.Join(piscoDir, "files/lib/libtonic.so"),
+		filepath.Join(piscoDir, "files/lib/libgraphene-1.0.so.0"),
 	}
 
 	if _, err := exec.LookPath("objdump"); err == nil {
@@ -463,7 +509,12 @@ func runABIChecks(piscoDir string) []checkResult {
 			Name:     "x86_64_v2 zero AVX-512 (zmm)",
 			Passed:   len(zmmBad) == 0,
 			Duration: time.Since(t0).Seconds(),
-			Detail:   func() string { if len(zmmBad) == 0 { return "clean" }; return "zmm found in: " + strings.Join(zmmBad, ", ") }(),
+			Detail: func() string {
+				if len(zmmBad) == 0 {
+					return "clean"
+				}
+				return "zmm found in: " + strings.Join(zmmBad, ", ")
+			}(),
 		})
 	}
 
@@ -489,7 +540,12 @@ func runABIChecks(piscoDir string) []checkResult {
 			Name:     "GLIBC <= 2.31 portability",
 			Passed:   len(badGlibc) == 0,
 			Duration: time.Since(t0).Seconds(),
-			Detail:   func() string { if len(badGlibc) == 0 { return "clean" }; return strings.Join(badGlibc, ", ") }(),
+			Detail: func() string {
+				if len(badGlibc) == 0 {
+					return "clean"
+				}
+				return strings.Join(badGlibc, ", ")
+			}(),
 		})
 	}
 
@@ -527,6 +583,8 @@ func scanProfileDir(dir, ext string) (map[string]string, error) {
 	reEngGo := regexp.MustCompile(`Engine:\s*(Engine[A-Za-z0-9_]+)`)
 	reAppZig := regexp.MustCompile(`\.appid\s*=\s*"([0-9]+)"`)
 	reEngZig := regexp.MustCompile(`\.engine\s*=\s*\.([a-z0-9_]+)`)
+	reAppD := regexp.MustCompile(`appid\s*:\s*"([0-9]+)"`)
+	reEngD := regexp.MustCompile(`engine\s*:\s*EngineKind\.([a-z0-9_]+)`)
 
 	out := make(map[string]string)
 	for _, e := range entries {
@@ -543,14 +601,22 @@ func scanProfileDir(dir, ext string) (map[string]string, error) {
 		}
 		text := string(raw)
 		var appid, eng string
-		if ext == ".go" {
+		switch ext {
+		case ".go":
 			if m := reAppGo.FindStringSubmatch(text); m != nil {
 				appid = m[1]
 			}
 			if m := reEngGo.FindStringSubmatch(text); m != nil {
 				eng = normalizeEngineName(m[1])
 			}
-		} else {
+		case ".d":
+			if m := reAppD.FindStringSubmatch(text); m != nil {
+				appid = m[1]
+			}
+			if m := reEngD.FindStringSubmatch(text); m != nil {
+				eng = normalizeEngineName(m[1])
+			}
+		default:
 			if m := reAppZig.FindStringSubmatch(text); m != nil {
 				appid = m[1]
 			}
@@ -579,11 +645,17 @@ func runArchChecks(projectsDir string) []checkResult {
 		dir  string
 		ext  string
 	}
+	tonicGamesDir := filepath.Join(projectsDir, "tonic", "src", "games")
+	tonicExt := ".zig"
+	if st, err := os.Stat(filepath.Join(projectsDir, "tonic", "src", "tonic", "games")); err == nil && st.IsDir() {
+		tonicGamesDir = filepath.Join(projectsDir, "tonic", "src", "tonic", "games")
+		tonicExt = ".d"
+	}
 	repos := []repoSpec{
 		{name: "pisco", dir: filepath.Join(projectsDir, "pisco", "go", "internal", "gamefixes"), ext: ".go"},
 		{name: "vodka", dir: filepath.Join(projectsDir, "vodka", "vodka", "src", "ntdll", "games"), ext: ".zig"},
 		{name: "bitters", dir: filepath.Join(projectsDir, "bitters", "src", "games"), ext: ".zig"},
-		{name: "tonic", dir: filepath.Join(projectsDir, "tonic", "src", "games"), ext: ".zig"},
+		{name: "tonic", dir: tonicGamesDir, ext: tonicExt},
 	}
 	maps := make(map[string]map[string]string)
 	var parityErrs []string
@@ -873,10 +945,227 @@ func startHeadlessWeston() (*headlessSession, error) {
 	return nil, lastErr
 }
 
+func liveLabel(g gameSpec) string {
+	return fmt.Sprintf("[%s] %s (%s)", g.Tier, g.Name, g.AppID)
+}
+
+func missingInstallResult(g gameSpec) (checkResult, bool) {
+	if g.AbsExe != "" {
+		return checkResult{}, false
+	}
+	label := liveLabel(g)
+	if g.Tier == "core" {
+		return checkResult{Category: "LIVE", Name: label, Passed: false, Detail: "core canary is not installed"}, true
+	}
+	return checkResult{Category: "LIVE", Name: label, Passed: true, Skipped: true, Detail: "not installed"}, true
+}
+
+func compilePatterns(patterns []string) []*regexp.Regexp {
+	out := make([]*regexp.Regexp, len(patterns))
+	for i, p := range patterns {
+		out[i] = regexp.MustCompile(p)
+	}
+	return out
+}
+
+type lineOracle struct {
+	g               gameSpec
+	failRes         []*regexp.Regexp
+	orRes           []*regexp.Regexp
+	reqRes          []*regexp.Regexp
+	matchedFail     string
+	matchedOr       string
+	reqHit          []bool
+	presentIndex    int
+	pixelGatePassed bool
+	haveProbe       bool
+	bestProbe       frameProbeSample
+	swapW           int
+	swapH           int
+	swapOK          bool
+}
+
+func newLineOracle(g gameSpec) *lineOracle {
+	return &lineOracle{
+		g:       g,
+		failRes: compilePatterns(g.FailPatterns),
+		orRes:   compilePatterns(g.SuccessPatterns),
+		reqRes:  compilePatterns(g.RequiredPatterns),
+		reqHit:  make([]bool, len(g.RequiredPatterns)),
+	}
+}
+
+func (o *lineOracle) observe(line string) {
+	if o.matchedFail == "" {
+		for _, re := range o.failRes {
+			if re.MatchString(line) {
+				o.matchedFail = line
+				break
+			}
+		}
+	}
+	if o.matchedOr == "" {
+		for _, re := range o.orRes {
+			if re.MatchString(line) {
+				o.matchedOr = line
+				break
+			}
+		}
+	}
+	for i, re := range o.reqRes {
+		if !o.reqHit[i] && re.MatchString(line) {
+			o.reqHit[i] = true
+		}
+	}
+	if n, ok := parsePresentIndex(line); ok && n > o.presentIndex {
+		o.presentIndex = n
+	}
+	if o.g.ProbePixels {
+		if sample, ok := parseFrameProbe(line); ok {
+			if o.g.MinProbeFrame == 0 || sample.Frame >= o.g.MinProbeFrame {
+				if !o.haveProbe || sample.MeanLuma > o.bestProbe.MeanLuma ||
+					(sample.MeanLuma == o.bestProbe.MeanLuma && sample.Buckets > o.bestProbe.Buckets) {
+					o.bestProbe = sample
+					o.haveProbe = true
+				}
+			}
+			if probeMeetsGate(sample, o.g) {
+				o.pixelGatePassed = true
+			}
+		}
+	}
+	if w, h, ok := parseSwapSize(line); ok {
+		meets := w >= o.g.MinSwapWidth && h >= o.g.MinSwapHeight
+		if meets && (o.g.MinSwapWidth > 0 || o.g.MinSwapHeight > 0) {
+			o.swapOK = true
+			o.swapW, o.swapH = w, h
+		} else if !o.swapOK {
+			o.swapW, o.swapH = w, h
+		}
+	}
+}
+
+func (o *lineOracle) requirementsMet() bool {
+	if o.g.MinPresentIndex > 0 && !presentClearsMinimum(o.presentIndex, o.g.MinPresentIndex) {
+		return false
+	}
+	if o.g.ProbePixels && !o.pixelGatePassed {
+		return false
+	}
+	if (o.g.MinSwapWidth > 0 || o.g.MinSwapHeight > 0) && !o.swapOK {
+		return false
+	}
+	if len(o.g.RequiredPatterns) > 0 {
+		for _, hit := range o.reqHit {
+			if !hit {
+				return false
+			}
+		}
+		return true
+	}
+	if len(o.g.SuccessPatterns) > 0 {
+		return o.matchedOr != ""
+	}
+	return o.g.MinPresentIndex > 0 || o.g.ProbePixels
+}
+
+func (o *lineOracle) successDetail() string {
+	detail := o.matchedOr
+	if detail == "" && o.presentIndex > 0 {
+		detail = fmt.Sprintf("bitters-present-gpu #%d", o.presentIndex)
+	}
+	if detail == "" {
+		for i, hit := range o.reqHit {
+			if !hit {
+				continue
+			}
+			if detail != "" {
+				detail += " | "
+			}
+			detail += o.g.RequiredPatterns[i]
+		}
+	}
+	if o.g.ProbePixels && o.haveProbe {
+		if detail != "" {
+			detail += " | "
+		}
+		detail += fmt.Sprintf("pixels #%d luma=%d nonblack=%d%% buckets=%d", o.bestProbe.Frame, o.bestProbe.MeanLuma, o.bestProbe.NonBlackPct, o.bestProbe.Buckets)
+	}
+	if o.swapOK {
+		if detail != "" {
+			detail += " | "
+		}
+		detail += fmt.Sprintf("swap %dx%d", o.swapW, o.swapH)
+	}
+	return detail
+}
+
+func evaluateLines(g gameSpec, lines []string) (bool, string) {
+	o := newLineOracle(g)
+	for _, line := range lines {
+		o.observe(line)
+	}
+	if o.matchedFail != "" {
+		return false, "crash/error: " + o.matchedFail
+	}
+	if g.ProbePixels && !o.pixelGatePassed {
+		return false, "pixel regression gate failed"
+	}
+	if o.requirementsMet() {
+		return true, o.successDetail()
+	}
+	if (g.MinSwapWidth > 0 || g.MinSwapHeight > 0) && !o.swapOK {
+		if o.swapW > 0 {
+			return false, fmt.Sprintf("swap %dx%d below %dx%d", o.swapW, o.swapH, g.MinSwapWidth, g.MinSwapHeight)
+		}
+		return false, "no sized SwapBuffers line"
+	}
+	return false, "milestone not reached"
+}
+
+func defaultBittersTrace(g gameSpec) bool {
+	return g.Tier == "catalog"
+}
+
+func buildLiveEnv(baseEnv []string, g gameSpec, compatData, steamClient string, extraEnv []string) map[string]string {
+	envMap := make(map[string]string, len(baseEnv)+8+len(extraEnv)+len(g.LaunchEnv))
+	for _, kv := range baseEnv {
+		if eq := strings.IndexByte(kv, '='); eq >= 0 {
+			envMap[kv[:eq]] = kv[eq+1:]
+		}
+	}
+	envMap["STEAM_COMPAT_DATA_PATH"] = compatData
+	envMap["STEAM_COMPAT_CLIENT_INSTALL_PATH"] = steamClient
+	envMap["SteamAppId"] = g.AppID
+	envMap["SteamGameId"] = g.AppID
+	envMap["STEAM_COMPAT_APP_ID"] = g.AppID
+	if defaultBittersTrace(g) {
+		if _, has := envMap["BITTERS_TRACE"]; !has {
+			envMap["BITTERS_TRACE"] = "1"
+		}
+	}
+	if g.ProbePixels {
+		if _, has := envMap["BITTERS_REGRESS_PROBE"]; !has {
+			envMap["BITTERS_REGRESS_PROBE"] = "1"
+		}
+	}
+	for _, kv := range extraEnv {
+		if eq := strings.IndexByte(kv, '='); eq >= 0 {
+			envMap[kv[:eq]] = kv[eq+1:]
+		}
+	}
+	for _, kv := range g.LaunchEnv {
+		if eq := strings.IndexByte(kv, '='); eq >= 0 {
+			envMap[kv[:eq]] = kv[eq+1:]
+		}
+	}
+	return envMap
+}
+
 func runLiveGame(g gameSpec, piscoDir, steamClient string, timeoutOverride int, extraEnv []string, tailLines int) checkResult {
-	label := fmt.Sprintf("[%s] %s (%s)", g.Tier, g.Name, g.AppID)
-	if g.AbsExe == "" {
-		return checkResult{Category: "LIVE", Name: label, Passed: true, Skipped: true, Detail: "not installed"}
+	label := liveLabel(g)
+	if r, miss := missingInstallResult(g); miss {
+		return r
 	}
 
 	timeout := g.TimeoutSec
@@ -892,30 +1181,7 @@ func runLiveGame(g gameSpec, piscoDir, steamClient string, timeoutOverride int, 
 	cmd.Dir = filepath.Dir(g.AbsExe)
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 
-	envMap := make(map[string]string)
-	for _, kv := range os.Environ() {
-		if eq := strings.IndexByte(kv, '='); eq >= 0 {
-			envMap[kv[:eq]] = kv[eq+1:]
-		}
-	}
-	envMap["STEAM_COMPAT_DATA_PATH"] = compatData
-	envMap["STEAM_COMPAT_CLIENT_INSTALL_PATH"] = steamClient
-	envMap["SteamAppId"] = g.AppID
-	envMap["SteamGameId"] = g.AppID
-	envMap["STEAM_COMPAT_APP_ID"] = g.AppID
-	if _, has := envMap["BITTERS_TRACE"]; !has {
-		envMap["BITTERS_TRACE"] = "1"
-	}
-	if g.ProbePixels {
-		if _, has := envMap["BITTERS_REGRESS_PROBE"]; !has {
-			envMap["BITTERS_REGRESS_PROBE"] = "1"
-		}
-	}
-	for _, kv := range extraEnv {
-		if eq := strings.IndexByte(kv, '='); eq >= 0 {
-			envMap[kv[:eq]] = kv[eq+1:]
-		}
-	}
+	envMap := buildLiveEnv(os.Environ(), g, compatData, steamClient, extraEnv)
 	envSlice := make([]string, 0, len(envMap))
 	for k, v := range envMap {
 		envSlice = append(envSlice, k+"="+v)
@@ -942,21 +1208,9 @@ func runLiveGame(g gameSpec, piscoDir, steamClient string, timeoutOverride int, 
 		close(linesCh)
 	}()
 
-	var succRes []*regexp.Regexp
-	for _, p := range g.SuccessPatterns {
-		succRes = append(succRes, regexp.MustCompile(p))
-	}
-	var failRes []*regexp.Regexp
-	for _, p := range g.FailPatterns {
-		failRes = append(failRes, regexp.MustCompile(p))
-	}
+	oracle := newLineOracle(g)
 
 	var allLines []string
-	matchedSuccess := ""
-	matchedFail := ""
-	pixelGatePassed := !g.ProbePixels
-	var bestProbe frameProbeSample
-	haveProbe := false
 	terminated := false
 
 	stopGroup := func() {
@@ -993,40 +1247,15 @@ loop:
 				break loop
 			}
 			allLines = append(allLines, line)
-			if matchedFail == "" {
-				for _, re := range failRes {
-					if re.MatchString(line) {
-						matchedFail = line
-						stopGroup()
-						break
-					}
-				}
+			oracle.observe(line)
+			if oracle.matchedFail != "" {
+				stopGroup()
 			}
-			if matchedSuccess == "" {
-				for _, re := range succRes {
-					if re.MatchString(line) {
-						matchedSuccess = line
-						break
-					}
-				}
-			}
-			if g.ProbePixels {
-				if sample, ok := parseFrameProbe(line); ok {
-					if !haveProbe || sample.MeanLuma > bestProbe.MeanLuma ||
-						(sample.MeanLuma == bestProbe.MeanLuma && sample.Buckets > bestProbe.Buckets) {
-						bestProbe = sample
-						haveProbe = true
-					}
-					if probeMeetsGate(sample, g) {
-						pixelGatePassed = true
-					}
-				}
-			}
-			if matchedSuccess != "" && pixelGatePassed && time.Since(t0).Seconds() >= g.MinRunSec {
+			if oracle.matchedFail == "" && oracle.requirementsMet() && time.Since(t0).Seconds() >= g.MinRunSec {
 				stopGroup()
 			}
 		case <-minRunTick.C:
-			if matchedSuccess != "" && pixelGatePassed && time.Since(t0).Seconds() >= g.MinRunSec {
+			if oracle.matchedFail == "" && oracle.requirementsMet() && time.Since(t0).Seconds() >= g.MinRunSec {
 				stopGroup()
 			}
 		case <-deadline.C:
@@ -1048,27 +1277,29 @@ loop:
 		}
 	}
 
-	if matchedFail != "" {
-		return checkResult{Category: "LIVE", Name: label, Passed: false, Duration: dur, Detail: "crash/error: " + matchedFail}
+	if oracle.matchedFail != "" {
+		return checkResult{Category: "LIVE", Name: label, Passed: false, Duration: dur, Detail: "crash/error: " + oracle.matchedFail}
 	}
-	if g.ProbePixels && !pixelGatePassed {
-		if haveProbe {
+	if g.ProbePixels && !oracle.pixelGatePassed {
+		if oracle.haveProbe {
 			return checkResult{
 				Category: "LIVE",
 				Name:     label,
 				Passed:   false,
 				Duration: dur,
-				Detail:   fmt.Sprintf("pixel regression gate failed (best #%d: luma=%d<%d nonblack=%d%%<%d%% buckets=%d<%d)", bestProbe.Frame, bestProbe.MeanLuma, g.MinMeanLuma, bestProbe.NonBlackPct, g.MinNonBlackPct, bestProbe.Buckets, g.MinColorBuckets),
+				Detail:   fmt.Sprintf("pixel regression gate failed (best #%d: luma=%d<%d nonblack=%d%%<%d%% buckets=%d<%d)", oracle.bestProbe.Frame, oracle.bestProbe.MeanLuma, g.MinMeanLuma, oracle.bestProbe.NonBlackPct, g.MinNonBlackPct, oracle.bestProbe.Buckets, g.MinColorBuckets),
 			}
 		}
 		return checkResult{Category: "LIVE", Name: label, Passed: false, Duration: dur, Detail: fmt.Sprintf("pixel regression gate failed (no bitters-frame-probe emitted within %.1fs)", dur)}
 	}
-	if matchedSuccess != "" {
-		detail := matchedSuccess
-		if g.ProbePixels && haveProbe {
-			detail = fmt.Sprintf("%s | pixels #%d luma=%d nonblack=%d%% buckets=%d", matchedSuccess, bestProbe.Frame, bestProbe.MeanLuma, bestProbe.NonBlackPct, bestProbe.Buckets)
+	if oracle.requirementsMet() {
+		return checkResult{Category: "LIVE", Name: label, Passed: true, Duration: dur, Detail: oracle.successDetail()}
+	}
+	if (g.MinSwapWidth > 0 || g.MinSwapHeight > 0) && !oracle.swapOK {
+		if oracle.swapW > 0 {
+			return checkResult{Category: "LIVE", Name: label, Passed: false, Duration: dur, Detail: fmt.Sprintf("swap %dx%d below %dx%d", oracle.swapW, oracle.swapH, g.MinSwapWidth, g.MinSwapHeight)}
 		}
-		return checkResult{Category: "LIVE", Name: label, Passed: true, Duration: dur, Detail: detail}
+		return checkResult{Category: "LIVE", Name: label, Passed: false, Duration: dur, Detail: "no sized SwapBuffers line"}
 	}
 	if waitErr != nil {
 		return checkResult{Category: "LIVE", Name: label, Passed: false, Duration: dur, Detail: fmt.Sprintf("exited early without milestone (%v)", waitErr)}
@@ -1084,7 +1315,8 @@ func main() {
 
 	var (
 		listOnly    = flag.Bool("list", false, "List all known and auto-discovered Steam games")
-		runAll      = flag.Bool("all", false, "Run live tests for EVERY installed Windows game (core + catalog)")
+		runAll      = flag.Bool("all", false, "Run live tests for every installed Windows game (core, bring-up, and catalog)")
+		runBringup  = flag.Bool("bringup", false, "Also run bring-up titles. Their failures fail the process.")
 		onlySlugs   = flag.String("only", "", "Comma-separated list of game slugs to run live")
 		skipUnit    = flag.Bool("skip-unit", false, "Skip unit and contract test suites")
 		skipABI     = flag.Bool("skip-abi", false, "Skip deployed binary ABI and sync checks")
@@ -1168,7 +1400,7 @@ func main() {
 				if !onlySet[g.Slug] && !onlySet[g.AppID] {
 					continue
 				}
-			} else if !*runAll && g.Tier != "core" {
+			} else if !*runAll && g.Tier != "core" && !(*runBringup && g.Tier == "bringup") {
 				continue
 			}
 			if *minRunSec > g.MinRunSec {

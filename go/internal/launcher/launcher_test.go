@@ -108,3 +108,54 @@ func TestApplyOptionalNvapiWithFallback(t *testing.T) {
 		t.Fatalf("expected nvapi64.dll copied into prefix")
 	}
 }
+
+func TestUpdateBuiltinLibsReplacesForeignWineAndPreservesNative(t *testing.T) {
+	tmp := t.TempDir()
+	vodkaWin64 := filepath.Join(tmp, "files", "lib", "vodka", "x86_64-windows")
+	defSys32 := filepath.Join(tmp, "files", "share", "default_pfx", "drive_c", "windows", "system32")
+	pfxDir := filepath.Join(tmp, "compat", "pfx") + "/"
+	pfxSys32 := filepath.Join(pfxDir, "drive_c", "windows", "system32")
+	_ = os.MkdirAll(vodkaWin64, 0o755)
+	_ = os.MkdirAll(defSys32, 0o755)
+	_ = os.MkdirAll(pfxSys32, 0o755)
+
+	// Vodka runtime DLLs in default_pfx
+	for _, name := range []string{"ntdll.dll", "advapi32.dll", "vcruntime140.dll"} {
+		realPath := filepath.Join(vodkaWin64, name)
+		_ = os.WriteFile(realPath, []byte("MZ-vodka-"+name), 0o644)
+		_ = os.Symlink(realPath, filepath.Join(defSys32, name))
+	}
+
+	// Pre-populate prefix with:
+	// 1. Foreign Wine builtin PE ntdll.dll
+	wineBuf := make([]byte, 0x80)
+	copy(wineBuf[0:2], "MZ")
+	copy(wineBuf[0x40:], "Wine builtin DLL")
+	_ = os.WriteFile(filepath.Join(pfxSys32, "ntdll.dll"), wineBuf, 0o644)
+
+	// 2. Foreign Wine symlink advapi32.dll
+	_ = os.Symlink("/proton/files/lib/wine/x86_64-windows/advapi32.dll", filepath.Join(pfxSys32, "advapi32.dll"))
+
+	// 3. Genuine native Windows vcruntime140.dll (must be preserved!)
+	nativeBuf := make([]byte, 0x80)
+	copy(nativeBuf[0:2], "MZ")
+	copy(nativeBuf[0x40:], "This program cannot be run in DOS mode.")
+	_ = os.WriteFile(filepath.Join(pfxSys32, "vcruntime140.dll"), nativeBuf, 0o644)
+
+	p := &Pisco{DefaultPfxDir: filepath.Join(tmp, "files", "share", "default_pfx") + "/"}
+	c := &CompatData{
+		PrefixDir:        pfxDir,
+		TrackedFilesFile: filepath.Join(tmp, "compat", "tracked_files"),
+	}
+	c.updateBuiltinLibs(p, "")
+
+	if !fsutil.IsVodkaBuiltinDLL(filepath.Join(pfxSys32, "ntdll.dll")) {
+		t.Fatalf("expected foreign Wine ntdll.dll to be replaced by Vodka builtin symlink")
+	}
+	if !fsutil.IsVodkaBuiltinDLL(filepath.Join(pfxSys32, "advapi32.dll")) {
+		t.Fatalf("expected foreign Wine advapi32.dll symlink to be replaced by Vodka builtin symlink")
+	}
+	if fsutil.IsVodkaBuiltinDLL(filepath.Join(pfxSys32, "vcruntime140.dll")) {
+		t.Fatalf("expected genuine native vcruntime140.dll to be preserved")
+	}
+}

@@ -13,13 +13,31 @@ fn applyPortableX86Baseline(query: std.Target.Query) std.Target.Query {
     return out;
 }
 
+fn resolveVCompiler(b: *std.Build) []const u8 {
+    if (b.graph.environ_map.get("V")) |v_env| {
+        if (v_env.len > 0) return v_env;
+    }
+    if (b.graph.environ_map.get("HOME")) |home| {
+        const candidates = [_][]const u8{
+            "v",
+            b.fmt("{s}/.local/bin/v", .{home}),
+            b.fmt("{s}/v/v", .{home}),
+        };
+        if (b.findProgram(.{ .names = &candidates })) |found| return found;
+    } else {
+        if (b.findProgram(.{ .names = &.{"v"} })) |found| return found;
+    }
+    return "v";
+}
+
 pub fn build(b: *std.Build) void {
     const target_query = applyPortableX86Baseline(b.standardTargetOptionsQueryOnly(.{}));
     const default_target = b.resolveTargetQuery(target_query);
     const optimize = b.standardOptimizeOption(.{});
     const with_opus = b.option(bool, "with-opus", "Build make_blank_ptna (requires libopus)") orelse true;
     const with_steam_exe = b.option(bool, "with-steam-exe", "Cross-compile native Zig Windows PE steam.exe (x86_64, i386, aarch64)") orelse true;
-    const with_go = b.option(bool, "with-go", "Build static Go Pisco launcher and companion tools (pisco, pisco-regress, pisco-clean)") orelse true;
+    const with_go = b.option(bool, "with-go", "Build static Go Pisco launcher and regression gate (pisco, pisco-regress)") orelse true;
+    const with_v = b.option(bool, "with-v", "Build V Pisco cleanup CLI (pisco-clean)") orelse true;
     const glibc_compat = b.option(bool, "glibc-compat", "Target glibc 2.31 for broad SteamRT/Linux compatibility (default: true in Release builds)") orelse (optimize != .debug);
 
     const target = if (glibc_compat and default_target.result.os.tag == .linux and default_target.result.abi.isGnu()) blk: {
@@ -39,7 +57,7 @@ pub fn build(b: *std.Build) void {
         .strip = (optimize != .debug),
     });
 
-    // 1. Go control-plane binaries (pisco launcher, pisco-regress, pisco-clean) built with CGO_ENABLED=0
+    // 1. Go control-plane binaries (pisco launcher, pisco-regress) built with CGO_ENABLED=0
     if (with_go) {
         const go_arch: []const u8 = switch (default_target.result.cpu.arch) {
             .aarch64 => "arm64",
@@ -48,7 +66,6 @@ pub fn build(b: *std.Build) void {
         const go_bins = [_]struct { name: []const u8, pkg: []const u8 }{
             .{ .name = "pisco", .pkg = "./cmd/pisco" },
             .{ .name = "pisco-regress", .pkg = "./cmd/pisco-regress" },
-            .{ .name = "pisco-clean", .pkg = "./cmd/pisco-clean" },
         };
         for (go_bins) |gb| {
             const cmd = b.addSystemCommand(&.{
@@ -66,6 +83,66 @@ pub fn build(b: *std.Build) void {
             const inst = b.addInstallBinFile(out_file, gb.name);
             b.getInstallStep().dependOn(&inst.step);
         }
+    }
+
+    // 1b. V companion CLI (pisco-clean) — transpiled to C and compiled via Zig for glibc 2.31 + x86_64_v2 portability
+    if (with_v) {
+        const v_bin = resolveVCompiler(b);
+        const v_arch: []const u8 = switch (target.result.cpu.arch) {
+            .x86 => "x86",
+            .aarch64 => "arm64",
+            else => "amd64",
+        };
+        const v_emit = b.addSystemCommand(&.{
+            v_bin,
+            "-arch",
+            v_arch,
+            "-nocache",
+            "-gc",
+            "none",
+            "-d",
+            "no_segfault_handler",
+            "-d",
+            "no_backtrace",
+            "-prod",
+            "-o",
+        });
+        const generated_c = v_emit.addOutputFileArg("pisco_clean_raw.c");
+        v_emit.addArg(".");
+        v_emit.setCwd(b.path("v/cmd/pisco-clean"));
+        v_emit.addFileInput(b.path("v/cmd/pisco-clean/main.v"));
+
+        // Clear the build-host VEXE literal emitted into V's generated main() for relocatable builds.
+        const sanitize_c = b.addSystemCommand(&.{
+            "sed",
+            "-E",
+            "s|const char\\* v3_vexe = \"[^\"]*\";|const char* v3_vexe = \"\";|",
+        });
+        sanitize_c.addFileArg(generated_c);
+        const relocatable_c = sanitize_c.captureStdOut(.{ .basename = "pisco_clean.c" });
+
+        const pisco_clean_mod = b.createModule(.{
+            .target = target,
+            .optimize = optimize,
+            .link_libc = true,
+            .strip = (optimize != .debug),
+        });
+        pisco_clean_mod.addCSourceFile(.{
+            .file = relocatable_c,
+            .flags = &.{
+                "-fno-strict-aliasing",
+                "-Wno-unused-variable",
+                "-Wno-unused-function",
+                "-Wno-incompatible-pointer-types",
+                "-Wno-int-conversion",
+            },
+        });
+        pisco_clean_mod.linkSystemLibrary("m", .{});
+        const pisco_clean_exe = b.addExecutable(.{
+            .name = "pisco-clean",
+            .root_module = pisco_clean_mod,
+        });
+        b.installArtifact(pisco_clean_exe);
     }
 
     // 2. default_pfx — Native Zig default prefix builder (replaces default_pfx.py)
@@ -249,12 +326,19 @@ pub fn build(b: *std.Build) void {
     b.installArtifact(gen_vrclient_exe);
 
     // Unit tests
-    const test_step = b.step("test", "Run Pisco Go and Zig unit tests");
+    const test_step = b.step("test", "Run Pisco Go, V, and Zig unit tests");
 
     if (with_go) {
         const go_test = b.addSystemCommand(&.{ "go", "test", "./..." });
         go_test.setCwd(b.path("go"));
         test_step.dependOn(&go_test.step);
+    }
+
+    if (with_v) {
+        const v_bin = resolveVCompiler(b);
+        const v_test = b.addSystemCommand(&.{ v_bin, "-nocache", "test", "." });
+        v_test.setCwd(b.path("v/cmd/pisco-clean"));
+        test_step.dependOn(&v_test.step);
     }
 
     const common_tests = b.addTest(.{ .root_module = common_mod });

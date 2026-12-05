@@ -75,3 +75,52 @@ func TestParsePeSrvInfoAndFnmatch(t *testing.T) {
 		t.Fatalf("unexpected fnmatch results")
 	}
 }
+
+func TestBuiltinDLLClassification(t *testing.T) {
+	tmp := t.TempDir()
+
+	// Foreign Wine builtin PE file (DOS stub marker at 0x40)
+	winePE := filepath.Join(tmp, "ntdll_wine.dll")
+	buf := make([]byte, 0x80)
+	copy(buf[0:2], "MZ")
+	copy(buf[0x40:], "Wine builtin DLL")
+	if err := os.WriteFile(winePE, buf, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if IsVodkaBuiltinDLL(winePE) {
+		t.Fatalf("Wine PE must not classify as Vodka builtin")
+	}
+	if !IsForeignRuntimeBuiltinDLL(winePE) || !IsReplaceableBuiltinDLL(winePE) {
+		t.Fatalf("Wine PE must classify as foreign replaceable builtin")
+	}
+
+	// Dangling symlink pointing into foreign /lib/wine/x86_64-windows
+	wineSym := filepath.Join(tmp, "kernel32_wine.dll")
+	if err := os.Symlink("/nonexistent/files/lib/wine/x86_64-windows/kernel32.dll", wineSym); err != nil {
+		t.Fatal(err)
+	}
+	if !IsForeignRuntimeBuiltinDLL(wineSym) || !IsReplaceableBuiltinDLL(wineSym) {
+		t.Fatalf("Wine symlink must classify as foreign replaceable builtin")
+	}
+
+	// Vodka symlink pointing into /lib/vodka/x86_64-windows
+	vodkaSym := filepath.Join(tmp, "ntdll_vodka.dll")
+	if err := os.Symlink("/opt/pisco/files/lib/vodka/x86_64-windows/ntdll.dll", vodkaSym); err != nil {
+		t.Fatal(err)
+	}
+	if !IsVodkaBuiltinDLL(vodkaSym) || IsForeignRuntimeBuiltinDLL(vodkaSym) || !IsReplaceableBuiltinDLL(vodkaSym) {
+		t.Fatalf("Vodka symlink classification mismatch")
+	}
+
+	// Genuine native Windows DLL (standard DOS stub) must NOT be replaced
+	nativePE := filepath.Join(tmp, "vcruntime140.dll")
+	nbuf := make([]byte, 0x80)
+	copy(nbuf[0:2], "MZ")
+	copy(nbuf[0x40:], "This program cannot be run in DOS mode.")
+	if err := os.WriteFile(nativePE, nbuf, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if IsVodkaBuiltinDLL(nativePE) || IsForeignRuntimeBuiltinDLL(nativePE) || IsReplaceableBuiltinDLL(nativePE) {
+		t.Fatalf("native Windows DLL must not classify as replaceable builtin")
+	}
+}

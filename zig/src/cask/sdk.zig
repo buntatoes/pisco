@@ -28,6 +28,8 @@ pub const HostArch = enum {
 pub const ComponentKind = enum {
     pure_zig,
     inlined_zig,
+    d_betterc,
+    v_c_abi,
     external_kept,
 };
 
@@ -41,8 +43,8 @@ pub const StackComponent = struct {
 pub const stack_manifest = [_]StackComponent{
     .{ .name = "vodka", .kind = .pure_zig, .replaces = "wine" },
     .{ .name = "bitters", .kind = .pure_zig, .replaces = "dxvk,vkd3d-proton,vulkan-headers,spirv-headers" },
-    .{ .name = "tonic", .kind = .pure_zig, .replaces = "espeak-ng,onnxruntime" },
-    .{ .name = "coupe", .kind = .pure_zig, .replaces = "graphene" },
+    .{ .name = "tonic", .kind = .d_betterc, .replaces = "espeak-ng,onnxruntime" },
+    .{ .name = "coupe", .kind = .v_c_abi, .replaces = "graphene" },
     .{ .name = "tumbler", .kind = .pure_zig, .replaces = "dav1d" },
     .{ .name = "potato", .kind = .pure_zig, .replaces = "openxr-sdk,wineopenxr" },
     .{ .name = "campari", .kind = .inlined_zig, .replaces = "vrclient_x64" },
@@ -62,10 +64,12 @@ pub fn countByKind(kind: ComponentKind) usize {
     return n;
 }
 
-test "cask manifest tracks Zig replacements and SteamRT4 glibc 2.31 ABI triples" {
+test "cask manifest tracks stack replacements and SteamRT4 glibc 2.31 ABI triples" {
     try std.testing.expectEqualStrings("x86_64-linux-gnu.2.31", HostArch.x86_64.linuxTriple());
     try std.testing.expectEqualStrings("aarch64-linux-gnu.2.31", HostArch.aarch64.linuxTriple());
-    try std.testing.expectEqual(@as(usize, 6), countByKind(.pure_zig));
+    try std.testing.expectEqual(@as(usize, 4), countByKind(.pure_zig));
+    try std.testing.expectEqual(@as(usize, 1), countByKind(.d_betterc));
+    try std.testing.expectEqual(@as(usize, 1), countByKind(.v_c_abi));
     try std.testing.expectEqual(@as(usize, 3), countByKind(.inlined_zig));
     try std.testing.expectEqual(@as(usize, 4), countByKind(.external_kept));
 }

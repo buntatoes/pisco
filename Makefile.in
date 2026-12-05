@@ -202,7 +202,7 @@ $(eval $(call rules-meson,gstreamer,aarch64,unix))
 
 
 ##
-## coupe (pure-Zig libgraphene-1.0 compatible SIMD math library)
+## coupe (V libgraphene-1.0 compatible math library via build.zig)
 ##
 
 $(eval $(call rules-source,coupe,$(SRCDIR)/coupe))
@@ -404,7 +404,7 @@ all-dist: bitters
 
 
 ##
-## Tonic (standalone Zig SAPI 5 speech synthesis & finite-grammar voice-command engine)
+## Tonic (D -betterC SAPI 5 speech synthesis & finite-grammar voice-command engine)
 ##
 
 TONIC_ORIGIN := $(SRCDIR)/tonic
@@ -415,7 +415,7 @@ TONIC_DST := $(DST_LIBDIR)/vodka/tonic
 tonic: $(OBJ)/.tonic-build
 
 $(OBJ)/.tonic-build: | $(DST_DIR)
-	@echo ":: building Tonic SAPI 5 PE DLLs and native library (Zig)..." >&2
+	@echo ":: building Tonic SAPI 5 PE DLLs and native library..." >&2
 	cd $(TONIC_ORIGIN) && zig build -Doptimize=ReleaseSafe -Dglibc-compat=true $(ZIG_CPU_OPT)
 	mkdir -p $(TONIC_DST)/x86_64-windows $(TONIC_DST)/i386-windows $(TONIC_DST)/aarch64-windows $(DST_DIR)/bin $(DST_LIBDIR)
 	cp -a $(TONIC_ZIG_OUT)/lib/tonic/x86_64-windows/sapi.dll $(TONIC_DST)/x86_64-windows/

@@ -1053,7 +1053,7 @@ func (c *CompatData) updateBuiltinLibs(proton *Pisco, dllCopyPatterns string) {
 			if !fsutil.IsVodkaBuiltinDLL(s) {
 				continue
 			}
-			if fsutil.IsVodkaBuiltinDLL(d) {
+			if fsutil.IsReplaceableBuiltinDLL(d) {
 				_ = os.Remove(d)
 			} else if fsutil.FileExists(d, false) {
 				continue
@@ -1431,7 +1431,8 @@ func (c *CompatData) setupPrefix(proton *Pisco, session *Session) error {
 	}, "\n")
 
 	oldPrefixInfoBytes, _ := os.ReadFile(c.ConfigInfoFile)
-	if !hasOldVer || oldVer != CurrentPrefixVersion || string(oldPrefixInfoBytes) != prefixInfo {
+	ntdllInPfx := filepath.Join(c.PrefixDir, "drive_c", "windows", "system32", "ntdll.dll")
+	if !hasOldVer || oldVer != CurrentPrefixVersion || string(oldPrefixInfoBytes) != prefixInfo || fsutil.IsForeignRuntimeBuiltinDLL(ntdllInPfx) {
 		c.updateBuiltinLibs(proton, builtinDLLCopy)
 		_ = os.WriteFile(c.ConfigInfoFile, []byte(prefixInfo), 0o644)
 	}
