@@ -16,7 +16,7 @@
 </p>
 
 > [!NOTE]
-> **Developer's Note:** I am currently in college for Computer Science and learning programming, with an understanding of the core concepts behind low-level languages and other programming languages. I personally designed this project and bounced ideas off of AI (Google Gemini / Antigravity), which assisted in its development.
+> **Developer's Note:** I am currently in college for Computer Science and learning programming, with an understanding of the core concepts behind low-level languages and other programming languages, as well as deep core systems, gaming drivers, and how games work. I personally designed this project and bounced ideas off of AI, which assisted in its development.
 
 > [!WARNING]
 > **Steam Play Only & Early Alpha (`Pisco_unstable`):** Targets Linux `x86_64` (`x86_64_v2` / `glibc 2.31`, Win64 & WoW64). Tested primarily on AMD RADV; NVIDIA and Intel paths are experimental. Running anti-cheat multiplayer games is strictly at your own risk.
