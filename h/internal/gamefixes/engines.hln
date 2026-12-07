@@ -1,0 +1,26 @@
+# SPDX-License-Identifier: Apache-2.0
+# Copyright (c) 2026 buntatoes
+#
+# Tier 2 Engine Module Registry (Unity, UE4, UE5, SDL2 / LOVE2D, Generic).
+
+import "internal/gamefixes/types" as t
+import "internal/gamefixes/engines/generic" as eng_generic
+import "internal/gamefixes/engines/sdl_love" as eng_sdl_love
+import "internal/gamefixes/engines/ue4" as eng_ue4
+import "internal/gamefixes/engines/ue5" as eng_ue5
+import "internal/gamefixes/engines/unity" as eng_unity
+
+def resolve_engine(kind: EngineKind) -> EngineProfile
+  match kind
+  when .unity
+    eng_unity.profile()
+  when .ue4
+    eng_ue4.profile()
+  when .ue5
+    eng_ue5.profile()
+  when .sdl_love
+    eng_sdl_love.profile()
+  else
+    eng_generic.profile()
+  end
+end

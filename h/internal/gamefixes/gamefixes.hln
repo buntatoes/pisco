@@ -1,0 +1,94 @@
+# SPDX-License-Identifier: Apache-2.0
+# Copyright (c) 2026 buntatoes
+#
+# Pisco 3-Tier Per-Game & Engine Compatibility Registry dispatcher.
+
+import "std/map" as map
+import "internal/gamefixes/types" as t
+import "internal/gamefixes/engines" as engines
+import "internal/gamefixes/games/g2784470_9kings" as g_9kings
+import "internal/gamefixes/games/g548430_drg" as g_drg
+import "internal/gamefixes/games/g739630_phasmophobia" as g_phasmo
+import "internal/gamefixes/games/g2379780_balatro" as g_balatro
+import "internal/gamefixes/games/g374320_ds3" as g_ds3
+
+def all_profiles() -> Array[GameFixProfile]
+  [
+    g_9kings.profile(),
+    g_drg.profile(),
+    g_phasmo.profile(),
+    g_balatro.profile(),
+    g_ds3.profile()
+  ]
+end
+
+def resolve_for_appid(appid: String) -> GameFixProfile
+  if appid.len == 0
+    return t.empty_game_profile()
+  end
+  ps = all_profiles()
+  i: Usize = 0
+  while i < ps.len
+    if ps[i].appid == appid
+      return ps[i]
+    end
+    i += 1
+  end
+  t.empty_game_profile()
+end
+
+def resolve_engine_for_appid(appid: String) -> EngineProfile
+  engines.resolve_engine(resolve_for_appid(appid).engine)
+end
+
+def apply_compat_flags(appid: String, compat_config: StrMap) -> Void
+  profile = resolve_for_appid(appid)
+  eng = engines.resolve_engine(profile.engine)
+  i: Usize = 0
+  while i < eng.compat_flags.len
+    compat_config.set(eng.compat_flags[i], "1")
+    i += 1
+  end
+  j: Usize = 0
+  while j < profile.compat_flags.len
+    compat_config.set(profile.compat_flags[j], "1")
+    j += 1
+  end
+end
+
+def apply_env_defaults(appid: String, env_map: StrMap) -> Void
+  profile = resolve_for_appid(appid)
+  eng = engines.resolve_engine(profile.engine)
+  if eng.slug.len > 0 and !env_map.has("PISCO_ENGINE")
+    env_map.set("PISCO_ENGINE", eng.slug)
+  end
+  i: Usize = 0
+  while i < profile.env_defaults.len
+    ov = profile.env_defaults[i]
+    if !env_map.has(ov.key)
+      env_map.set(ov.key, ov.value)
+    end
+    i += 1
+  end
+  j: Usize = 0
+  while j < eng.env_defaults.len
+    ov = eng.env_defaults[j]
+    if !env_map.has(ov.key)
+      env_map.set(ov.key, ov.value)
+    end
+    j += 1
+  end
+end
+
+def run_before_launch_hooks(appid: String) -> Void
+  profile = resolve_for_appid(appid)
+  eng = engines.resolve_engine(profile.engine)
+  eh = eng.before_launch
+  if eh != nil
+    eh(appid)
+  end
+  ph = profile.before_launch
+  if ph != nil
+    ph(appid)
+  end
+end

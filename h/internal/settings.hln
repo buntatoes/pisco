@@ -1,0 +1,146 @@
+# SPDX-License-Identifier: Apache-2.0
+# Copyright (c) 2026 buntatoes
+#
+# Parses Proton user_settings.py (Python dict syntax) or user_settings.json without a Python interpreter.
+
+import "std/fs" as fs
+import "std/str" as str
+import "internal/fsutil" as fsutil
+
+struct Entry
+  key: String
+  value: String
+end
+
+class SettingsScanner
+  input: String
+  pos: Usize
+
+  def initialize(@input: String)
+    @pos = 0
+  end
+
+  def skip_ws_and_comments() -> Void
+    while @pos < @input.len
+      c = @input[@pos]
+      if c == ' ' or c == '\t' or c == '\r' or c == '\n'
+        @pos += 1
+      elsif c == '#'
+        while @pos < @input.len and @input[@pos] != '\n'
+          @pos += 1
+        end
+      else
+        break
+      end
+    end
+  end
+
+  def parse_quoted_string() -> String?
+    if @pos >= @input.len
+      return nil
+    end
+    quote = @input[@pos]
+    if quote != '"' and quote != '\''
+      return nil
+    end
+    @pos += 1
+    out = Array[U8].new()
+    while @pos < @input.len
+      c = @input[@pos]
+      @pos += 1
+      if c == quote
+        return out.as_slice.to_string
+      end
+      if c == '\\' and @pos < @input.len
+        esc = @input[@pos]
+        @pos += 1
+        if esc == 'n'
+          out.push('\n')
+        elsif esc == 'r'
+          out.push('\r')
+        elsif esc == 't'
+          out.push('\t')
+        else
+          out.push(esc)
+        end
+      else
+        out.push(c)
+      end
+    end
+    nil
+  end
+end
+
+def parse_user_settings_py(content: String) -> Array[Entry]
+  out = Array[Entry].new()
+  sc = SettingsScanner.new(content)
+  found_brace = false
+  while sc.pos < content.len
+    c = content[sc.pos]
+    if c == '#'
+      while sc.pos < content.len and content[sc.pos] != '\n'
+        sc.pos += 1
+      end
+    elsif c == 123
+      sc.pos += 1
+      found_brace = true
+      break
+    else
+      sc.pos += 1
+    end
+  end
+  if !found_brace
+    return out
+  end
+
+  while sc.pos < content.len
+    sc.skip_ws_and_comments()
+    if sc.pos >= content.len or content[sc.pos] == 125
+      break
+    end
+    if content[sc.pos] == ','
+      sc.pos += 1
+      next
+    end
+    key = sc.parse_quoted_string()
+    if key == nil
+      break
+    end
+    sc.skip_ws_and_comments()
+    if sc.pos >= content.len or content[sc.pos] != ':'
+      break
+    end
+    sc.pos += 1
+    sc.skip_ws_and_comments()
+    val = sc.parse_quoted_string()
+    if val == nil
+      break
+    end
+    if !str.starts_with(key, "_")
+      out.push(Entry.new(key, val))
+    end
+    sc.skip_ws_and_comments()
+    if sc.pos < content.len and content[sc.pos] == ','
+      sc.pos += 1
+    end
+  end
+  out
+end
+
+def load_user_settings(py_path: String, json_path: String) -> Array[Entry]?
+  if fsutil.file_exists(py_path, true)
+    raw = fs.read_file(py_path)
+    if raw == nil
+      return nil
+    end
+    return parse_user_settings_py(raw)
+  end
+  if fsutil.file_exists(json_path, true)
+    raw = fs.read_file(json_path)
+    if raw == nil
+      return nil
+    end
+    return parse_user_settings_py(raw)
+  end
+  Array[Entry].new()
+end

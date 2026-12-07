@@ -1,0 +1,143 @@
+# SPDX-License-Identifier: Apache-2.0
+# Copyright (c) 2026 buntatoes
+#
+# SteamPipe manifest (steampipe_fixups.json) processing and restoration.
+
+import "std/result"
+import "std/binary" as binary
+import "std/fs" as fs
+import "std/json" as json
+import "std/path" as path
+import "std/rand" as rand
+import "std/str" as str
+import "internal/fsutil" as fsutil
+import "internal/posix" as posix
+
+const default_steampipe_manifest: String = "steampipe_fixups.json"
+
+def canonicalize_rel(full_path: String, root: String) -> String
+  rel = fsutil.relative_path(full_path, root)
+  if rel == nil
+    return fsutil.trim_left_slashes(str.replace_all(full_path, "\\", "/"))
+  end
+  norm = str.replace_all(rel, "\\", "/")
+  if norm == "."
+    return ""
+  end
+  fsutil.trim_left_slashes(norm)
+end
+
+def walk_steampipe(cur: String, root: String, empty_dirs: Array[String], no_write_paths: Array[String]) -> Void
+  res = fs.list_dir(cur)
+  match res
+  when .ok(entries)
+    subdirs: I64 = 0
+    files: I64 = 0
+    i: Usize = 0
+    while i < entries.len
+      child = path.join(cur, entries[i].name)
+      st = posix.lstat_path(child)
+      if st != nil
+        if st.is_dir()
+          subdirs += 1
+          walk_steampipe(child, root, empty_dirs, no_write_paths)
+        else
+          files += 1
+          if (st.perm() & 0x80) == 0
+            no_write_paths.push(canonicalize_rel(child, root))
+          end
+        end
+      end
+      i += 1
+    end
+    if subdirs == 0 and files == 0
+      empty_dirs.push(canonicalize_rel(cur, root))
+    end
+  when .err(_)
+    return
+  end
+end
+
+def format_json_str_array(items: Array[String]) -> String
+  if items.len == 0
+    return "[]"
+  end
+  out = "[\n"
+  i: Usize = 0
+  while i < items.len
+    out = out + "        " + json.escape_json_str(items[i])
+    if i + 1 < items.len
+      out = out + ","
+    end
+    out = out + "\n"
+    i += 1
+  end
+  out + "    ]"
+end
+
+def steampipe_process(root: String, manifest_path: String) -> Bool
+  _ = fs.remove(manifest_path)
+  empty_dirs = Array[String].new()
+  no_write_paths = Array[String].new()
+  walk_steampipe(root, root, empty_dirs, no_write_paths)
+  fsutil.sort_strings(empty_dirs)
+  fsutil.sort_strings(no_write_paths)
+
+  rnd = StaticArray[U8, 4].zero()
+  _ = rand.fill_bytes(rnd.as_slice)
+  id_val = binary.get_u32_le(rnd.as_slice, 0)
+
+  body = "{\n"
+  body = body + "    \"empty_dirs\": " + format_json_str_array(empty_dirs) + ",\n"
+  body = body + "    \"id\": \"#{id_val}\",\n"
+  body = body + "    \"no_write_paths\": " + format_json_str_array(no_write_paths) + "\n"
+  body = body + "}\n"
+  fs.write_file(manifest_path, body)
+end
+
+def steampipe_restore(root: String, manifest_path: String) -> Bool
+  raw = fs.read_file(manifest_path)
+  if raw == nil
+    return false
+  end
+  parsed = json.parse(raw)
+  match parsed
+  when .ok(doc)
+    ed_val = json.obj_get(doc, "empty_dirs")
+    if ed_val != nil
+      ed_arr = json.as_arr(ed_val)
+      if ed_arr != nil
+        i: Usize = 0
+        while i < ed_arr.len
+          d = json.as_str(ed_arr[i])
+          if d != nil and d.len > 0
+            _ = fs.mkdir_all(path.join(root, d))
+          end
+          i += 1
+        end
+      end
+    end
+    nw_val = json.obj_get(doc, "no_write_paths")
+    if nw_val != nil
+      nw_arr = json.as_arr(nw_val)
+      if nw_arr != nil
+        j: Usize = 0
+        while j < nw_arr.len
+          rel = json.as_str(nw_arr[j])
+          if rel != nil and rel.len > 0
+            full = path.join(root, rel)
+            st = posix.lstat_path(full)
+            if st != nil
+              new_perm = (st.perm() & (~0x92.to_u32)).to_i32
+              _ = fs.chmod(full, new_perm)
+            end
+          end
+          j += 1
+        end
+      end
+    end
+    return true
+  when .err(_)
+    return false
+  end
+end

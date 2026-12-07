@@ -1,0 +1,30 @@
+# SPDX-License-Identifier: Apache-2.0
+# Copyright (c) 2026 buntatoes
+
+import "std/test" as t
+import "std/fs" as fs
+import "std/path" as path
+import "std/str" as str
+import "internal/posix" as posix
+import "internal/reg" as reg
+
+def test_get_replace_reg_value() -> Void
+  tmp_opt = posix.make_temp_dir("pisco-reg-test-")
+  t.assert(tmp_opt != nil, "create temp dir")
+  if tmp_opt == nil
+    return
+  end
+  tmp = tmp_opt
+  defer fs.remove_all(tmp)
+
+  reg_path = path.join(tmp, "system.reg")
+  content = "VODKA REGISTRY Version 2\n[Software\\\\Microsoft\\\\Cryptography] 123456\n\"MachineGuid\"=\"old-guid-123\"\n[Software\\\\Next] 123456\n"
+  t.assert(fs.write_file(reg_path, content), "write system.reg")
+
+  res = reg.get_replace_reg_value(reg_path, "Software\\\\Microsoft\\\\Cryptography", "MachineGuid", "\"new-guid-456\"\n")
+  t.assert(res.ok and res.found, "replacement ok and found")
+  t.assert_eq_str(res.old_val, "\"old-guid-123\"\n", "old MachineGuid")
+
+  updated = fs.read_file(reg_path) ?? ""
+  t.assert(str.contains(updated, "\"MachineGuid\"=\"new-guid-456\""), "new MachineGuid present")
+end

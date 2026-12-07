@@ -1,0 +1,210 @@
+# SPDX-License-Identifier: Apache-2.0
+# Copyright (c) 2026 buntatoes
+#
+# Portable Executable (PE32/PE32+) header inspection and Vodka builtin DLL
+# classification helpers.
+
+import "std/result"
+import "std/binary" as binary
+import "std/fs" as fs
+import "std/path" as path
+import "std/str" as str
+import "internal/fsutil" as fsutil
+
+const image_dos_signature: U16 = 0x5A4D
+const image_nt_signature: U32 = 0x00004550
+const image_nt_optional_hdr32_magic: U16 = 0x010B
+const image_nt_optional_hdr64_magic: U16 = 0x020B
+const image_dir_entry_com_descriptor: Usize = 14
+
+struct PeSrvInfo
+  timestamp: U32
+  size_of_image: U32
+  is_managed: Bool
+end
+
+def vodka_builtin_symlink_suffixes() -> Array[String]
+  [
+    "/lib/vodka/i386-unix",
+    "/lib/vodka/i386-windows",
+    "/lib/vodka/x86_64-unix",
+    "/lib/vodka/x86_64-windows",
+    "/lib/vodka/aarch64-unix",
+    "/lib/vodka/aarch64-windows",
+    "/lib/vodka",
+    "/lib/vodka/fakedlls",
+    "/lib64/vodka",
+    "/lib64/vodka/fakedlls",
+    "/lib64/vodka/x86_64-unix",
+    "/lib64/vodka/x86_64-windows"
+  ]
+end
+
+def foreign_builtin_symlink_suffixes() -> Array[String]
+  [
+    "/lib/wine/i386-unix",
+    "/lib/wine/i386-windows",
+    "/lib/wine/x86_64-unix",
+    "/lib/wine/x86_64-windows",
+    "/lib/wine/aarch64-unix",
+    "/lib/wine/aarch64-windows",
+    "/lib/wine",
+    "/lib/wine/fakedlls",
+    "/lib64/wine",
+    "/lib64/wine/fakedlls",
+    "/lib64/wine/x86_64-unix",
+    "/lib64/wine/x86_64-windows"
+  ]
+end
+
+def dirname_ends_with_vodka_lib_dir(target: String) -> Bool
+  dir = str.replace_all(path.dirname(target), "\\", "/")
+  suffixes = vodka_builtin_symlink_suffixes()
+  i: Usize = 0
+  while i < suffixes.len
+    if str.ends_with(dir, suffixes[i])
+      return true
+    end
+    i += 1
+  end
+  false
+end
+
+def dirname_ends_with_foreign_lib_dir(target: String) -> Bool
+  dir = str.replace_all(path.dirname(target), "\\", "/")
+  suffixes = foreign_builtin_symlink_suffixes()
+  i: Usize = 0
+  while i < suffixes.len
+    if str.ends_with(dir, suffixes[i])
+      return true
+    end
+    i += 1
+  end
+  false
+end
+
+def is_vodka_builtin_dll(p: String) -> Bool
+  if fsutil.is_symlink(p)
+    rl = fs.readlink(p)
+    match rl
+    when .ok(target)
+      if dirname_ends_with_vodka_lib_dir(target)
+        return true
+      end
+    when .err(_)
+      # continue
+    end
+  end
+  if !fsutil.file_exists(p, true)
+    return false
+  end
+  buf = StaticArray[U8, 88].zero()
+  n = fsutil.read_file_prefix(p, buf.as_slice)
+  if n < 81
+    return false
+  end
+  tag = buf.as_slice.slice(64, n.to_usize).to_string
+  str.starts_with(tag, "Vodka placeholder DLL") or str.starts_with(tag, "Vodka builtin DLL")
+end
+
+def is_foreign_runtime_builtin_dll(p: String) -> Bool
+  if fsutil.is_symlink(p)
+    rl = fs.readlink(p)
+    match rl
+    when .ok(target)
+      if dirname_ends_with_foreign_lib_dir(target)
+        return true
+      end
+    when .err(_)
+      # continue
+    end
+  end
+  if !fsutil.file_exists(p, true)
+    return false
+  end
+  buf = StaticArray[U8, 88].zero()
+  n = fsutil.read_file_prefix(p, buf.as_slice)
+  if n < 80
+    return false
+  end
+  tag = buf.as_slice.slice(64, n.to_usize).to_string
+  str.starts_with(tag, "Wine placeholder DLL") or str.starts_with(tag, "Wine builtin DLL")
+end
+
+def is_replaceable_builtin_dll(p: String) -> Bool
+  is_vodka_builtin_dll(p) or is_foreign_runtime_builtin_dll(p)
+end
+
+def parse_dll_bitness(b: Slice[U8]) -> U8
+  if b.len < 0x40
+    return 0
+  end
+  e_lfanew = binary.get_u32_le(b, 0x3c).to_usize
+  if e_lfanew + 0x1a > b.len
+    return 0
+  end
+  magic = binary.get_u16_le(b, e_lfanew + 0x18)
+  if magic == image_nt_optional_hdr32_magic
+    return 32
+  end
+  if magic == image_nt_optional_hdr64_magic
+    return 64
+  end
+  0
+end
+
+def parse_pe_srv_info(b: Slice[U8]) -> PeSrvInfo?
+  if b.len < 0x40
+    return nil
+  end
+  if binary.get_u16_le(b, 0) != image_dos_signature
+    return nil
+  end
+  e_lfanew_i32 = binary.get_u32_le(b, 0x3c).to_i32
+  if e_lfanew_i32 < 0
+    return nil
+  end
+  e_lfanew = e_lfanew_i32.to_usize
+  if e_lfanew + 26 > b.len
+    return nil
+  end
+  if binary.get_u32_le(b, e_lfanew) != image_nt_signature
+    return nil
+  end
+  timestamp = binary.get_u32_le(b, e_lfanew + 8)
+  opt_off = e_lfanew + 24
+  opt_magic = binary.get_u16_le(b, opt_off)
+
+  size_of_image: U32 = 0
+  num_rva_sizes: U32 = 0
+  data_dir_off: Usize = 0
+
+  if opt_magic == image_nt_optional_hdr64_magic
+    if opt_off + 112 > b.len
+      return nil
+    end
+    size_of_image = binary.get_u32_le(b, opt_off + 56)
+    num_rva_sizes = binary.get_u32_le(b, opt_off + 108)
+    data_dir_off = opt_off + 112
+  elsif opt_magic == image_nt_optional_hdr32_magic
+    if opt_off + 96 > b.len
+      return nil
+    end
+    size_of_image = binary.get_u32_le(b, opt_off + 56)
+    num_rva_sizes = binary.get_u32_le(b, opt_off + 92)
+    data_dir_off = opt_off + 96
+  else
+    return nil
+  end
+
+  is_managed = false
+  if image_dir_entry_com_descriptor.to_u32 < num_rva_sizes
+    com_off = data_dir_off + image_dir_entry_com_descriptor * 8
+    if com_off + 8 <= b.len
+      if binary.get_u32_le(b, com_off + 4) != 0
+        is_managed = true
+      end
+    end
+  end
+  PeSrvInfo.new(timestamp, size_of_image, is_managed)
+end

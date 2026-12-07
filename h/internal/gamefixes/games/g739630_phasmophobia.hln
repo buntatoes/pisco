@@ -1,0 +1,13 @@
+# SPDX-License-Identifier: Apache-2.0
+# Copyright (c) 2026 buntatoes
+#
+# Tier 3 Isolated Pisco Launcher Profile: Phasmophobia (Steam AppID 739630).
+
+import "internal/gamefixes/types" as t
+
+const appid: String = "739630"
+const name: String = "Phasmophobia"
+
+def profile() -> GameFixProfile
+  t.make_game_profile(appid, name, EngineKind.unity, GameStatus.in_progress)
+end

@@ -1,0 +1,9 @@
+# SPDX-License-Identifier: Apache-2.0
+# Copyright (c) 2026 buntatoes
+
+import "std/process" as process
+import "cmd/pisco_regress/regress_lib" as regress
+
+def main() -> I32
+  regress.run_main(process.args())
+end

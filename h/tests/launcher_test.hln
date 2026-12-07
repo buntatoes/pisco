@@ -1,0 +1,173 @@
+# SPDX-License-Identifier: Apache-2.0
+# Copyright (c) 2026 buntatoes
+
+import "std/test" as t
+import "std/fs" as fs
+import "std/map" as map
+import "std/path" as path
+import "internal/fsutil" as fsutil
+import "internal/launcher" as launcher
+import "internal/pe" as pe
+import "internal/posix" as posix
+
+def write_pe_stub(p: String, tag: String) -> Bool
+  buf = StaticArray[U8, 128].zero()
+  buf[0] = 'M'
+  buf[1] = 'Z'
+  i: Usize = 0
+  while i < tag.len and 0x40 + i < 128
+    buf[0x40 + i] = tag[i]
+    i += 1
+  end
+  fs.write_bytes(p, buf.as_slice)
+end
+
+def test_shlex_and_helpers() -> Void
+  toks = launcher.shlex_split("gdb --ex 'run arg' \"foo bar\"")
+  t.assert_eq_i64(toks.len.to_i64, 4, "shlex len")
+  t.assert_eq_str(toks[0], "gdb", "tok 0")
+  t.assert_eq_str(toks[1], "--ex", "tok 1")
+  t.assert_eq_str(toks[2], "run arg", "tok 2")
+  t.assert_eq_str(toks[3], "foo bar", "tok 3")
+
+  t.assert(launcher.nonzero("1"), "nonzero 1")
+  t.assert(!launcher.nonzero("0"), "nonzero 0")
+  t.assert(!launcher.nonzero(""), "nonzero empty")
+
+  t.assert(launcher.comma_escaped("abc\\"), "comma escaped odd")
+  t.assert(!launcher.comma_escaped("abc\\\\"), "comma escaped even")
+end
+
+def test_gstreamer_plugin_path_precedence_and_opt_out() -> Void
+  tmp_opt = posix.make_temp_dir("pisco-gst-test-")
+  t.assert(tmp_opt != nil, "create temp dir")
+  if tmp_opt == nil
+    return
+  end
+  tmp = tmp_opt
+  defer fs.remove_all(tmp)
+
+  h64_a = path.join(tmp, "usr_lib_gst")
+  h64_b = path.join(tmp, "usr_lib_x86_64_gst")
+  h64_sym = path.join(tmp, "lib64_gst_sym")
+  h32_a = path.join(tmp, "usr_lib32_gst")
+  _ = fs.mkdir_all(h64_a)
+  _ = fs.mkdir_all(h64_b)
+  _ = fs.mkdir_all(h32_a)
+  _ = fs.symlink(h64_a, h64_sym)
+
+  base = "/opt/pisco/files/lib/x86_64-linux-gnu/gstreamer-1.0:/opt/pisco/files/lib/i386-linux-gnu/gstreamer-1.0"
+  env_map = StrMap.new()
+  got = launcher.build_gstreamer_plugin_system_path(env_map, base, [h64_a, h64_sym, path.join(tmp, "missing"), h64_b], [h32_a], true)
+  want = "#{base}:#{h64_a}:#{h64_b}:#{h32_a}"
+  t.assert_eq_str(got, want, "gst path precedence")
+
+  env_map.set("PISCO_NO_HOST_GST_PLUGINS", "1")
+  got_opt_out = launcher.build_gstreamer_plugin_system_path(env_map, base, [h64_a], [h32_a], true)
+  t.assert_eq_str(got_opt_out, base, "gst path opt-out")
+end
+
+def test_build_vodka_dll_path_and_overrides() -> Void
+  t.assert_eq_str(
+    launcher.build_vodka_dll_path("/opt/pisco/files/lib/", true, ""),
+    "/opt/pisco/files/lib/vodka/bitters:/opt/pisco/files/lib/vodka/tonic:/opt/pisco/files/lib/vodka",
+    "bitters dllpath"
+  )
+  t.assert_eq_str(
+    launcher.build_vodka_dll_path("/opt/pisco/files/lib/", false, ""),
+    "/opt/pisco/files/lib/vodka/tonic:/opt/pisco/files/lib/vodka",
+    "vodkagfx dllpath"
+  )
+
+  ov = StrMap.new()
+  cfg = StrMap.new()
+  launcher.apply_graphics_dll_overrides(ov, cfg, "")
+  bdlls = launcher.bitters_dll_names()
+  i: Usize = 0
+  while i < bdlls.len
+    t.assert_eq_str(ov.get(bdlls[i]) ?? "", "n", "bitters override n")
+    i += 1
+  end
+  launcher.apply_speech_dll_overrides(ov, "")
+  t.assert_eq_str(ov.get("sapi") ?? "", "n", "sapi=n")
+
+  ov2 = StrMap.new()
+  launcher.apply_speech_dll_overrides(ov2, "sapi=b")
+  t.assert(!ov2.has("sapi"), "user sapi=b respected")
+end
+
+def test_apply_optional_nvapi_with_fallback() -> Void
+  tmp_opt = posix.make_temp_dir("pisco-nvapi-test-")
+  t.assert(tmp_opt != nil, "create temp dir")
+  if tmp_opt == nil
+    return
+  end
+  tmp = tmp_opt
+  defer fs.remove_all(tmp)
+
+  pfx_dir = path.join(tmp, "pfx") + "/"
+  ext64 = path.join(tmp, "ext64") + "/"
+  ext32 = path.join(tmp, "ext32") + "/"
+  fb64 = path.join(tmp, "fb64") + "/"
+  fb32 = path.join(tmp, "fb32") + "/"
+  _ = fs.mkdir_all(pfx_dir + "drive_c/windows/system32")
+  _ = fs.mkdir_all(pfx_dir + "drive_c/windows/syswow64")
+  _ = fs.mkdir_all(ext64)
+  _ = fs.mkdir_all(ext32)
+  _ = fs.mkdir_all(fb64)
+  _ = fs.mkdir_all(fb32)
+
+  ov = StrMap.new()
+  t.assert(!launcher.apply_optional_nvapi_with_fallback(ov, pfx_dir, ext64, ext32, "", "", nil), "false when absent")
+
+  _ = fs.write_file(fb64 + "nvapi64.dll", "MZ")
+  _ = fs.write_file(fb32 + "nvapi.dll", "MZ")
+  t.assert(launcher.apply_optional_nvapi_with_fallback(ov, pfx_dir, ext64, ext32, fb64, fb32, nil), "fallback install true")
+  t.assert_eq_str(ov.get("nvapi64") ?? "", "n", "nvapi64=n")
+  t.assert_eq_str(ov.get("nvapi") ?? "", "n", "nvapi=n")
+  t.assert_eq_str(ov.get("nvcuda") ?? "", "b", "nvcuda=b")
+  t.assert(fsutil.file_exists(pfx_dir + "drive_c/windows/system32/nvapi64.dll", true), "nvapi64 copied")
+end
+
+def test_update_builtin_libs_replaces_foreign_wine_and_preserves_native() -> Void
+  tmp_opt = posix.make_temp_dir("pisco-builtins-test-")
+  t.assert(tmp_opt != nil, "create temp dir")
+  if tmp_opt == nil
+    return
+  end
+  tmp = tmp_opt
+  defer fs.remove_all(tmp)
+
+  vodka_win64 = path.join(tmp, "files/lib/vodka/x86_64-windows")
+  def_sys32 = path.join(tmp, "files/share/default_pfx/drive_c/windows/system32")
+  pfx_dir = path.join(tmp, "compat/pfx") + "/"
+  pfx_sys32 = path.join(pfx_dir, "drive_c/windows/system32")
+  _ = fs.mkdir_all(vodka_win64)
+  _ = fs.mkdir_all(def_sys32)
+  _ = fs.mkdir_all(pfx_sys32)
+
+  names = ["ntdll.dll", "advapi32.dll", "vcruntime140.dll"]
+  i: Usize = 0
+  while i < names.len
+    nm = names[i]
+    real_path = path.join(vodka_win64, nm)
+    _ = fs.write_file(real_path, "MZ-vodka-" + nm)
+    _ = fs.symlink(real_path, path.join(def_sys32, nm))
+    i += 1
+  end
+
+  # 1. Foreign Wine builtin PE ntdll.dll
+  _ = write_pe_stub(path.join(pfx_sys32, "ntdll.dll"), "Wine builtin DLL")
+  # 2. Foreign Wine symlink advapi32.dll
+  _ = fs.symlink("/proton/files/lib/wine/x86_64-windows/advapi32.dll", path.join(pfx_sys32, "advapi32.dll"))
+  # 3. Genuine native Windows vcruntime140.dll (must be preserved)
+  _ = write_pe_stub(path.join(pfx_sys32, "vcruntime140.dll"), "This program cannot be run in DOS mode.")
+
+  p = Pisco.new(tmp, StrMap.new())
+  c = CompatData.new(path.join(tmp, "compat"))
+  c.update_builtin_libs(p, "")
+
+  t.assert(pe.is_vodka_builtin_dll(path.join(pfx_sys32, "ntdll.dll")), "foreign Wine ntdll replaced")
+  t.assert(pe.is_vodka_builtin_dll(path.join(pfx_sys32, "advapi32.dll")), "foreign Wine advapi32 symlink replaced")
+  t.assert(!pe.is_vodka_builtin_dll(path.join(pfx_sys32, "vcruntime140.dll")), "genuine native vcruntime140 preserved")
+end

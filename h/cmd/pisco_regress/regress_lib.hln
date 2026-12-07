@@ -1,0 +1,2024 @@
+# SPDX-License-Identifier: Apache-2.0
+# Copyright (c) 2026 buntatoes
+#
+# Post-deploy regression gate core library for the Pisco / Vodka / Bitters / Tonic stack.
+
+import "std/result"
+import "std/env" as env
+import "std/fs" as fs
+import "std/hash/sha256" as sha256
+import "std/json" as json
+import "std/map" as map
+import "std/path" as path
+import "std/process" as process
+import "std/str" as str
+import "std/time" as time
+import "internal/fsutil" as fsutil
+import "internal/posix" as posix
+
+class GameSpec
+  slug: String
+  name: String
+  appid: String
+  rel_exe: String
+  tier: String
+  success_patterns: Array[String]
+  required_patterns: Array[String]
+  fail_patterns: Array[String]
+  timeout_sec: I64
+  min_run_sec: F64
+  probe_pixels: Bool
+  min_mean_luma: I64
+  min_non_black_pct: I64
+  min_color_buckets: I64
+  min_present_index: I64
+  min_probe_frame: I64
+  min_swap_width: I64
+  min_swap_height: I64
+  launch_env: Array[String]
+  notes: String
+  abs_exe: String
+  steam_lib: String
+
+  def initialize(
+    @slug: String,
+    @name: String,
+    @appid: String,
+    @rel_exe: String,
+    @tier: String,
+    @timeout_sec: I64,
+    @min_run_sec: F64,
+    @notes: String
+  )
+    @success_patterns = Array[String].new()
+    @required_patterns = Array[String].new()
+    @fail_patterns = Array[String].new()
+    @probe_pixels = false
+    @min_mean_luma = 0
+    @min_non_black_pct = 0
+    @min_color_buckets = 0
+    @min_present_index = 0
+    @min_probe_frame = 0
+    @min_swap_width = 0
+    @min_swap_height = 0
+    @launch_env = Array[String].new()
+    @abs_exe = ""
+    @steam_lib = ""
+  end
+end
+
+struct FrameProbeSample
+  frame: I64
+  mean_luma: I64
+  non_black_pct: I64
+  bright_pct: I64
+  buckets: I64
+  frame_draws: I64
+  raw_line: String
+end
+
+struct SwapSize
+  w: I64
+  h: I64
+end
+
+struct CheckResult
+  category: String
+  name: String
+  passed: Bool
+  skipped: Bool
+  duration: F64
+  detail: String
+end
+
+struct NativeSkippedEntry
+  name: String
+  appid: String
+end
+
+struct ResolvedGamesResult
+  games: Array[GameSpec]
+  native_skipped: Array[NativeSkippedEntry]
+end
+
+struct EvalResult
+  passed: Bool
+  detail: String
+end
+
+def is_digit(c: U8) -> Bool
+  c >= '0' and c <= '9'
+end
+
+def is_hex_digit(c: U8) -> Bool
+  (c >= '0' and c <= '9') or (c >= 'a' and c <= 'f') or (c >= 'A' and c <= 'F')
+end
+
+def is_alnum_underscore(c: U8) -> Bool
+  (c >= 'a' and c <= 'z') or (c >= 'A' and c <= 'Z') or (c >= '0' and c <= '9') or c == '_'
+end
+
+def parse_uint_at(s: String, start: Usize) -> I64?
+  if start >= s.len or !is_digit(s[start])
+    return nil
+  end
+  acc: I64 = 0
+  i = start
+  while i < s.len and is_digit(s[i])
+    acc = acc * 10 + (s[i] - '0').to_i64
+    i += 1
+  end
+  acc
+end
+
+def parse_key_int_after(s: String, key: String, from_pos: Usize) -> I64?
+  if from_pos >= s.len
+    return nil
+  end
+  sub = s.slice(from_pos, s.len).to_string
+  idx = str.index_of(sub, key)
+  if idx == nil
+    return nil
+  end
+  parse_uint_at(sub, idx + key.len)
+end
+
+def parse_frame_probe(line: String) -> FrameProbeSample?
+  pidx = str.index_of(line, "bitters-frame-probe #")
+  if pidx == nil
+    return nil
+  end
+  num_start = pidx + 21
+  f_opt = parse_uint_at(line, num_start)
+  if f_opt == nil
+    return nil
+  end
+  i = num_start
+  while i < line.len and is_digit(line[i])
+    i += 1
+  end
+  if i >= line.len or line[i] != ':'
+    return nil
+  end
+  l_opt = parse_key_int_after(line, "mean_luma=", i)
+  nb_opt = parse_key_int_after(line, "nonblack_pct=", i)
+  br_opt = parse_key_int_after(line, "bright_pct=", i)
+  bk_opt = parse_key_int_after(line, "buckets=", i)
+  dr_opt = parse_key_int_after(line, "frame_draws=", i)
+  if l_opt == nil or nb_opt == nil or br_opt == nil or bk_opt == nil or dr_opt == nil
+    return nil
+  end
+  FrameProbeSample.new(f_opt, l_opt, nb_opt, br_opt, bk_opt, dr_opt, line)
+end
+
+def probe_meets_gate(s: FrameProbeSample, g: GameSpec) -> Bool
+  if g.min_probe_frame > 0 and s.frame < g.min_probe_frame
+    return false
+  end
+  s.mean_luma >= g.min_mean_luma and s.non_black_pct >= g.min_non_black_pct and s.buckets >= g.min_color_buckets
+end
+
+def parse_present_index(line: String) -> I64?
+  idx = str.index_of(line, "bitters-present-gpu #")
+  if idx == nil
+    return nil
+  end
+  start = idx + 21
+  n_opt = parse_uint_at(line, start)
+  if n_opt == nil
+    return nil
+  end
+  i = start
+  while i < line.len and is_digit(line[i])
+    i += 1
+  end
+  if i >= line.len or line[i] != ':'
+    return nil
+  end
+  n_opt
+end
+
+def present_index_is(line: String, frame: I64) -> Bool
+  n = parse_present_index(line)
+  n != nil and n == frame
+end
+
+def present_clears_minimum(index: I64, min_frame: I64) -> Bool
+  min_frame > 0 and index >= min_frame
+end
+
+def parse_swap_size(line: String) -> SwapSize?
+  idx = str.index_of(line, "vodka-gl: SwapBuffers #")
+  if idx == nil
+    return nil
+  end
+  i = idx + 23
+  if i >= line.len or !is_digit(line[i])
+    return nil
+  end
+  while i < line.len and is_digit(line[i])
+    i += 1
+  end
+  rest = line.slice(i, line.len).to_string
+  if !str.starts_with(rest, " hdc=0x")
+    return nil
+  end
+  j: Usize = 7
+  hex_cnt: Usize = 0
+  while j < rest.len and is_hex_digit(rest[j])
+    j += 1
+    hex_cnt += 1
+  end
+  if hex_cnt == 0
+    return nil
+  end
+  rest2 = rest.slice(j, rest.len).to_string
+  if !str.starts_with(rest2, " win=0x")
+    return nil
+  end
+  k: Usize = 7
+  hex_cnt2: Usize = 0
+  while k < rest2.len and is_hex_digit(rest2[k])
+    k += 1
+    hex_cnt2 += 1
+  end
+  if hex_cnt2 == 0
+    return nil
+  end
+  rest3 = rest2.slice(k, rest2.len).to_string
+  if !str.starts_with(rest3, " (")
+    return nil
+  end
+  w_opt = parse_uint_at(rest3, 2)
+  if w_opt == nil
+    return nil
+  end
+  m: Usize = 2
+  while m < rest3.len and is_digit(rest3[m])
+    m += 1
+  end
+  if m >= rest3.len or rest3[m] != 'x'
+    return nil
+  end
+  m += 1
+  h_opt = parse_uint_at(rest3, m)
+  if h_opt == nil
+    return nil
+  end
+  while m < rest3.len and is_digit(rest3[m])
+    m += 1
+  end
+  if m >= rest3.len or rest3[m] != ')'
+    return nil
+  end
+  SwapSize.new(w_opt, h_opt)
+end
+
+def common_crash_patterns() -> Array[String]
+  [
+    "vodka-seh: unhandled",
+    "compileDxbcToSpirv failed",
+    "Segmentation fault",
+    "SIGSEGV",
+    "panic:"
+  ]
+end
+
+def ignore_exe_substrs() -> Array[String]
+  [
+    "unins", "crash", "redist", "dxsetup", "vcredist",
+    "ue4prereq", "ueprereq", "dotnet", "easyanticheat_eos_setup",
+    "battleye", "unitycrashhandler", "zfgamebrowser", "cef",
+    "setup", "addoninstaller", "vconsole2"
+  ]
+end
+
+def is_ignored_appid(appid: String) -> Bool
+  (appid == "228980" or appid == "1070560" or appid == "1161040" or appid == "1391110" or appid == "1493710" or appid == "1826330" or appid == "3658110" or appid == "4183110" or appid == "4628710")
+end
+
+def make_catalog_game(slug: String, name: String, appid: String, rel_exe: String, succ: String, timeout_sec: I64, notes: String) -> GameSpec
+  g = GameSpec.new(slug, name, appid, rel_exe, "catalog", timeout_sec, 4.0, notes)
+  g.success_patterns.push(succ)
+  g.fail_patterns = common_crash_patterns()
+  g
+end
+
+def default_known_games() -> Array[GameSpec]
+  out = Array[GameSpec].new()
+
+  g_9kings = GameSpec.new("9kings", "9 Kings", "2784470", "9 Kings/9Kings.exe", "core", 25, 4.0, "Unity 6 IL2CPP D3D11")
+  g_9kings.fail_patterns = common_crash_patterns()
+  g_9kings.probe_pixels = true
+  g_9kings.min_mean_luma = 30
+  g_9kings.min_non_black_pct = 50
+  g_9kings.min_color_buckets = 20
+  g_9kings.min_present_index = 30
+  g_9kings.min_probe_frame = 2
+  out.push(g_9kings)
+
+  g_balatro = GameSpec.new("balatro", "Balatro", "2379780", "Balatro/Balatro.exe", "core", 18, 4.0, "Love2D OpenGL")
+  g_balatro.required_patterns.push("vodka-gl: createWglContext OK")
+  g_balatro.required_patterns.push("vodka-gl: SwapBuffers #")
+  g_balatro.fail_patterns = ["vodka-seh: unhandled", "Segmentation fault", "panic:"]
+  g_balatro.min_swap_width = 640
+  g_balatro.min_swap_height = 480
+  out.push(g_balatro)
+
+  g_drg = GameSpec.new("drg", "Deep Rock Galactic", "548430", "Deep Rock Galactic/FSD/Binaries/Win64/FSD-Win64-Shipping.exe", "bringup", 30, 4.0, "UE 4.27 D3D11")
+  g_drg.success_patterns.push("bitters-present-gpu #120:")
+  g_drg.fail_patterns = common_crash_patterns()
+  g_drg.probe_pixels = true
+  g_drg.min_mean_luma = 25
+  g_drg.min_non_black_pct = 50
+  g_drg.min_color_buckets = 50
+  out.push(g_drg)
+
+  g_phasmo = GameSpec.new("phasmophobia", "Phasmophobia", "739630", "Phasmophobia/Phasmophobia.exe", "bringup", 45, 4.0, "Unity 6 IL2CPP D3D11")
+  g_phasmo.success_patterns.push("Loaded Level: Main Menu")
+  p_fails = common_crash_patterns()
+  p_fails.push("RenderTexture.Create failed: format unsupported for random writes")
+  p_fails.push("Curl error 6: getaddrinfo() thread failed to start")
+  g_phasmo.fail_patterns = p_fails
+  g_phasmo.probe_pixels = true
+  g_phasmo.min_mean_luma = 25
+  g_phasmo.min_non_black_pct = 50
+  g_phasmo.min_color_buckets = 40
+  out.push(g_phasmo)
+
+  out.push(make_catalog_game("cuphead", "Cuphead", "268910", "Cuphead/Cuphead.exe", "bitters-present-gpu #1:|bitters-d3d9|vodka-pe", 22, "Unity"))
+  out.push(make_catalog_game("amongus", "Among Us", "945360", "Among Us/Among Us.exe", "bitters-present-gpu #1:|vodka-pe", 20, "Unity IL2CPP"))
+  out.push(make_catalog_game("castlecrashers", "Castle Crashers", "204360", "CastleCrashers/castle.exe", "bitters-present-gpu #1:|bitters-d3d9|vodka-pe", 18, "32-bit D3D9"))
+  out.push(make_catalog_game("ds3", "DARK SOULS III", "374320", "DARK SOULS III/Game/DarkSoulsIII.exe", "bitters-present-gpu #1:", 25, "FromSoftware D3D11"))
+  out.push(make_catalog_game("eldenring", "ELDEN RING", "1245620", "ELDEN RING/Game/eldenring.exe", "bitters-present-gpu #1:|bitters-d3d12", 30, "FromSoftware D3D12"))
+  out.push(make_catalog_game("nier_automata", "NieR:Automata", "524220", "NieRAutomata/NieRAutomata.exe", "bitters-present-gpu #1:", 25, "Platinum D3D11"))
+  out.push(make_catalog_game("nier_replicant", "NieR Replicant ver.1.22474487139", "1113560", "NieR Replicant ver.1.22474487139/NieR Replicant ver.1.22474487139.exe", "bitters-present-gpu #1:", 25, "D3D11"))
+  out.push(make_catalog_game("abiotic", "Abiotic Factor", "427410", "AbioticFactor/AbioticFactor/Binaries/Win64/AbioticFactor-Win64-Shipping.exe", "bitters-present-gpu #1:|bitters-d3d12", 30, "UE5"))
+  out.push(make_catalog_game("sh2", "SILENT HILL 2", "2124490", "SILENT HILL 2/SHProto/Binaries/Win64/SHProto-Win64-Shipping.exe", "bitters-present-gpu #1:|bitters-d3d12", 30, "UE5"))
+  out.push(make_catalog_game("outlast_trials", "The Outlast Trials", "1304930", "The Outlast Trials/OPP/Binaries/Win64/TOTClient-Win64-Shipping.exe", "bitters-present-gpu #1:|bitters-d3d12", 30, "UE4"))
+  out.push(make_catalog_game("sotf", "Sons Of The Forest", "1326470", "Sons Of The Forest/SonsOfTheForest.exe", "bitters-present-gpu #1:", 25, "Unity"))
+  out.push(make_catalog_game("eu5", "Europa Universalis V", "3450310", "Europa Universalis V/binaries/eu5.exe", "bitters-present-gpu #1:|bitters-d3d12|vkCreateSwapchain", 30, "Clausewitz"))
+  out.push(make_catalog_game("how_to_fish", "How to Fish", "4001890", "How to Fish/How to Fish/How to Fish.exe", "bitters-present-gpu #1:|vodka-pe", 20, "Indie"))
+  out.push(make_catalog_game("deadlock", "Deadlock", "1422450", "Deadlock/game/bin/win64/deadlock.exe", "bitters-present-gpu #1:|vkCreateSwapchain|vodka-pe", 25, "Source 2"))
+  out.push(make_catalog_game("warframe", "Warframe", "230410", "Warframe/Warframe.x64.exe", "bitters-present-gpu #1:|bitters-d3d12|vodka-pe", 25, "Evolution Engine"))
+  out.push(make_catalog_game("l4d2", "Left 4 Dead 2", "550", "Left 4 Dead 2/left4dead2.exe", "bitters-present-gpu #1:|bitters-d3d9|vodka-pe", 20, "Source 32-bit"))
+  out
+end
+
+def slugify(name: String) -> String
+  low = str.to_lower(name)
+  out = Array[U8].new()
+  in_sep = false
+  i: Usize = 0
+  while i < low.len
+    c = low[i]
+    if (c >= 'a' and c <= 'z') or (c >= '0' and c <= '9')
+      out.push(c)
+      in_sep = false
+    else
+      if out.len > 0 and !in_sep
+        out.push('_')
+        in_sep = true
+      end
+    end
+    i += 1
+  end
+  s = str.trim_right(out.as_slice.to_string, "_")
+  if s.len > 28
+    s = s.slice(0, 28).to_string
+  end
+  if s.len == 0
+    return "game"
+  end
+  s
+end
+
+def extract_vdf_values(raw: String, key: String) -> Array[String]
+  out = Array[String].new()
+  needle = "\"#{key}\""
+  pos: Usize = 0
+  while pos < raw.len
+    sub = raw.slice(pos, raw.len).to_string
+    idx = str.index_of(sub, needle)
+    if idx == nil
+      break
+    end
+    cur = pos + idx + needle.len
+    while cur < raw.len and (raw[cur] == ' ' or raw[cur] == '\t' or raw[cur] == '\r' or raw[cur] == '\n')
+      cur += 1
+    end
+    if cur < raw.len and raw[cur] == '"'
+      cur += 1
+      vstart = cur
+      while cur < raw.len and raw[cur] != '"'
+        cur += 1
+      end
+      if cur < raw.len and cur > vstart
+        out.push(raw.slice(vstart, cur).to_string)
+      end
+      pos = cur + 1
+    else
+      pos = cur
+    end
+  end
+  out
+end
+
+def parse_steam_libraries(steam_client: String, extra_libs: Array[String]) -> Array[String]
+  seen = StrMap.new()
+  libs = Array[String].new()
+
+  i: Usize = 0
+  while i < extra_libs.len
+    p = fsutil.clean_path(extra_libs[i])
+    if p.len > 0 and !seen.has(p) and fsutil.is_dir(path.join(p, "steamapps"))
+      seen.set(p, "1")
+      libs.push(p)
+    end
+    i += 1
+  end
+
+  if steam_client.len > 0
+    vdf = path.join(path.join(steam_client, "steamapps"), "libraryfolders.vdf")
+    raw = fs.read_file(vdf)
+    if raw != nil
+      vals = extract_vdf_values(raw, "path")
+      vi: Usize = 0
+      while vi < vals.len
+        p = fsutil.clean_path(str.replace_all(vals[vi], "\\\\", "\\"))
+        if p.len > 0 and !seen.has(p) and fsutil.is_dir(path.join(p, "steamapps"))
+          seen.set(p, "1")
+          libs.push(p)
+        end
+        vi += 1
+      end
+    end
+    sc = fsutil.clean_path(steam_client)
+    if sc.len > 0 and !seen.has(sc) and fsutil.is_dir(path.join(sc, "steamapps"))
+      seen.set(sc, "1")
+      libs.push(sc)
+    end
+  end
+  libs
+end
+
+def is_pe_file(p: String) -> Bool
+  hdr = StaticArray[U8, 2].zero()
+  n = fsutil.read_file_prefix(p, hdr.as_slice)
+  n == 2 and hdr[0] == 'M' and hdr[1] == 'Z'
+end
+
+def walk_pe_exes(dir: String, cands: Array[String], bads: Array[String]) -> Void
+  res = fs.list_dir(dir)
+  match res
+  when .ok(entries)
+    i: Usize = 0
+    while i < entries.len
+      nm = entries[i].name
+      full = path.join(dir, nm)
+      if fsutil.is_dir(full)
+        walk_pe_exes(full, cands, bads)
+      else
+        low = str.to_lower(nm)
+        if str.ends_with(low, ".exe")
+          low_full = str.to_lower(full)
+          skip = false
+          bi: Usize = 0
+          while bi < bads.len
+            if str.contains(low_full, bads[bi])
+              skip = true
+              break
+            end
+            bi += 1
+          end
+          if !skip and is_pe_file(full)
+            cands.push(full)
+          end
+        end
+      end
+      i += 1
+    end
+  when .err(_)
+    return
+  end
+end
+
+def pe_cand_better(a: String, b: String) -> Bool
+  sa = str.contains(str.to_lower(a), "shipping")
+  sb = str.contains(str.to_lower(b), "shipping")
+  if sa != sb
+    return sa
+  end
+  a.len < b.len
+end
+
+def find_game_pe_exe(install_dir: String) -> String
+  cands = Array[String].new()
+  walk_pe_exes(install_dir, cands, ignore_exe_substrs())
+  if cands.len == 0
+    return ""
+  end
+  best = cands[0]
+  i: Usize = 1
+  while i < cands.len
+    if pe_cand_better(cands[i], best)
+      best = cands[i]
+    end
+    i += 1
+  end
+  best
+end
+
+def resolve_installed_games(steam_libs: Array[String]) -> ResolvedGamesResult
+  known = default_known_games()
+  existing_appids = StrMap.new()
+  i: Usize = 0
+  while i < known.len
+    g = known[i]
+    existing_appids.set(g.appid, "1")
+    li: Usize = 0
+    while li < steam_libs.len
+      lib = steam_libs[li]
+      cand = path.join(path.join(path.join(lib, "steamapps"), "common"), g.rel_exe)
+      if fsutil.is_regular_file(cand)
+        g.abs_exe = cand
+        g.steam_lib = lib
+        break
+      end
+      li += 1
+    end
+    i += 1
+  end
+
+  native_skipped = Array[NativeSkippedEntry].new()
+  li2: Usize = 0
+  while li2 < steam_libs.len
+    lib = steam_libs[li2]
+    sa_dir = path.join(lib, "steamapps")
+    res = fs.list_dir(sa_dir)
+    match res
+    when .ok(entries)
+      ei: Usize = 0
+      while ei < entries.len
+        nm = entries[ei].name
+        if str.starts_with(nm, "appmanifest_") and str.ends_with(nm, ".acf")
+          raw = fs.read_file(path.join(sa_dir, nm))
+          if raw != nil
+            ids = extract_vdf_values(raw, "appid")
+            names = extract_vdf_values(raw, "name")
+            dirs = extract_vdf_values(raw, "installdir")
+            if ids.len > 0 and names.len > 0 and dirs.len > 0
+              appid = ids[0]
+              gname = names[0]
+              idir = dirs[0]
+              if !existing_appids.has(appid) and !is_ignored_appid(appid)
+                existing_appids.set(appid, "1")
+                full_dir = path.join(path.join(sa_dir, "common"), idir)
+                if fsutil.is_dir(full_dir)
+                  exe = find_game_pe_exe(full_dir)
+                  if exe.len == 0
+                    native_skipped.push(NativeSkippedEntry.new(gname, appid))
+                  else
+                    rel = fsutil.relative_path(exe, path.join(sa_dir, "common")) ?? exe
+                    ng = make_catalog_game(slugify(gname), gname, appid, rel, "bitters-present-gpu #1:|bitters-d3d|vkCreateSwapchain|vodka-pe", 25, "auto-discovered")
+                    ng.abs_exe = exe
+                    ng.steam_lib = lib
+                    known.push(ng)
+                  end
+                end
+              end
+            end
+          end
+        end
+        ei += 1
+      end
+    when .err(_)
+      # skip
+    end
+    li2 += 1
+  end
+  ResolvedGamesResult.new(known, native_skipped)
+end
+
+def sha256_file(p: String) -> String?
+  res = fs.read_bytes(p)
+  match res
+  when .ok(bytes)
+    return sha256.sum_hex(bytes.as_slice)
+  when .err(_)
+    return nil
+  end
+end
+
+def run_suite_cmd(name: String, dir: String, cmd: Array[String], env_arr: Array[String]) -> CheckResult
+  if !fsutil.is_dir(dir)
+    return CheckResult.new("UNIT", name, true, true, 0.0, "repo directory not present")
+  end
+  env_map = posix.read_os_env()
+  prog = posix.resolve_in_path(env_map, cmd[0])
+  if prog.len == 0
+    return CheckResult.new("UNIT", name, false, false, 0.0, "command not found: #{cmd[0]}")
+  end
+  t0 = posix.monotonic_sec()
+  cap = posix.run_capture_combined(prog, cmd, env_arr, dir)
+  dur = posix.monotonic_sec() - t0
+  if cap == nil
+    return CheckResult.new("UNIT", name, false, false, dur, "failed to spawn #{cmd[0]}")
+  end
+  if cap.exit_code != 0
+    tail = str.trim(cap.output)
+    if tail.len > 400
+      tail = tail.slice(tail.len - 400, tail.len).to_string
+    end
+    return CheckResult.new("UNIT", name, false, false, dur, "exit status #{cap.exit_code} | #{tail}")
+  end
+  CheckResult.new("UNIT", name, true, false, dur, "ok")
+end
+
+def run_unit_tests(projects_dir: String) -> Array[CheckResult]
+  results = Array[CheckResult].new()
+  env_arr = posix.env_map_to_array(posix.read_os_env())
+
+  results.push(run_suite_cmd("pisco (H)", path.join(projects_dir, "pisco"), ["hlc", "test", "-I", "h", "h/tests"], env_arr))
+  results.push(run_suite_cmd("pisco (Zig)", path.join(projects_dir, "pisco"), ["zig", "build", "test"], env_arr))
+  results.push(run_suite_cmd("vodka (Zig)", path.join(projects_dir, "vodka"), ["zig", "build", "test"], env_arr))
+  results.push(run_suite_cmd("bitters (Zig)", path.join(projects_dir, "bitters"), ["zig", "build", "test"], env_arr))
+  results.push(run_suite_cmd("bitters GPU golden-pixel (Zig)", path.join(projects_dir, "bitters"), ["zig", "build", "test-gpu"], env_arr))
+  results.push(run_suite_cmd("tonic (H / zig build)", path.join(projects_dir, "tonic"), ["zig", "build", "test"], env_arr))
+  results.push(run_suite_cmd("coupe (H / zig build)", path.join(projects_dir, "coupe"), ["zig", "build", "test"], env_arr))
+  results
+end
+
+def find_bad_glibc(text: String) -> String
+  pos: Usize = 0
+  while pos < text.len
+    sub = text.slice(pos, text.len).to_string
+    idx = str.index_of(sub, "GLIBC_")
+    if idx == nil
+      break
+    end
+    cur = pos + idx + 6
+    maj = parse_uint_at(text, cur)
+    if maj != nil
+      j = cur
+      while j < text.len and is_digit(text[j])
+        j += 1
+      end
+      if j < text.len and text[j] == '.'
+        min_v = parse_uint_at(text, j + 1)
+        if min_v != nil
+          if maj > 2 or (maj == 2 and min_v > 31)
+            return "GLIBC_#{maj}.#{min_v}"
+          end
+        end
+      end
+    end
+    pos = cur
+  end
+  ""
+end
+
+def run_abi_checks(pisco_dir: String) -> Array[CheckResult]
+  results = Array[CheckResult].new()
+  env_map = posix.read_os_env()
+  env_arr = posix.env_map_to_array(env_map)
+  t0 = posix.monotonic_sec()
+
+  # 1. Check 3-way libvodka_ntdll.so sync
+  ntdll_paths = [
+    path.join(pisco_dir, "files/lib/libvodka_ntdll.so"),
+    path.join(pisco_dir, "files/lib/vodka/libvodka_ntdll.so"),
+    path.join(pisco_dir, "files/lib/vodka/x86_64-unix/ntdll.so")
+  ]
+  hashes = Array[String].new()
+  missing = Array[String].new()
+  ni: Usize = 0
+  while ni < ntdll_paths.len
+    h = sha256_file(ntdll_paths[ni])
+    if h == nil
+      missing.push(path.basename(ntdll_paths[ni]))
+    else
+      hashes.push(h)
+    end
+    ni += 1
+  end
+  dur1 = posix.monotonic_sec() - t0
+  if missing.len > 0
+    results.push(CheckResult.new("ABI", "libvodka_ntdll.so 3-way sync", false, false, dur1, "missing: " + str.join(missing, ", ")))
+  elsif hashes.len == 3 and hashes[0] == hashes[1] and hashes[1] == hashes[2]
+    results.push(CheckResult.new("ABI", "libvodka_ntdll.so 3-way sync", true, false, dur1, "sha256=" + hashes[0].slice(0, 12).to_string))
+  else
+    results.push(CheckResult.new("ABI", "libvodka_ntdll.so 3-way sync", false, false, dur1, "deployed libvodka_ntdll.so copies diverged"))
+  end
+
+  # 2. Check Bitters d3d11.dll & dxgi.dll sync
+  bitters_sync_ok = true
+  sync_detail = "d3d11.dll + dxgi.dll synced"
+  dlls = ["d3d11.dll", "dxgi.dll"]
+  di: Usize = 0
+  while di < dlls.len
+    dll = dlls[di]
+    a = path.join(path.join(pisco_dir, "files/lib/vodka/bitters/x86_64-windows"), dll)
+    b = path.join(path.join(pisco_dir, "files/lib/vodka/x86_64-windows"), dll)
+    ha = sha256_file(a)
+    hb = sha256_file(b)
+    if ha == nil or hb == nil or ha != hb
+      bitters_sync_ok = false
+      sync_detail = "#{dll} missing or out of sync between bitters/ and x86_64-windows/"
+      break
+    end
+    di += 1
+  end
+  results.push(CheckResult.new("ABI", "Bitters DLL sync", bitters_sync_ok, false, posix.monotonic_sec() - t0, sync_detail))
+
+  # 3. Zero AVX-512 zmm & GLIBC <= 2.31
+  elf_targets = [
+    path.join(pisco_dir, "pisco"),
+    path.join(pisco_dir, "files/bin/vodka-pe"),
+    path.join(pisco_dir, "files/lib/libvodka_ntdll.so"),
+    path.join(pisco_dir, "files/bin/tonic"),
+    path.join(pisco_dir, "files/lib/libtonic.so"),
+    path.join(pisco_dir, "files/lib/libgraphene-1.0.so.0")
+  ]
+  zmm_targets = [
+    path.join(pisco_dir, "pisco"),
+    path.join(pisco_dir, "files/bin/vodka-pe"),
+    path.join(pisco_dir, "files/lib/libvodka_ntdll.so"),
+    path.join(pisco_dir, "files/lib/vodka/bitters/x86_64-windows/d3d11.dll"),
+    path.join(pisco_dir, "files/lib/vodka/bitters/x86_64-windows/dxgi.dll"),
+    path.join(pisco_dir, "files/lib/vodka/tonic/x86_64-windows/sapi.dll"),
+    path.join(pisco_dir, "files/lib/libtonic.so"),
+    path.join(pisco_dir, "files/lib/libgraphene-1.0.so.0")
+  ]
+
+  objdump_bin = posix.resolve_in_path(env_map, "objdump")
+  if objdump_bin.len > 0
+    zmm_bad = Array[String].new()
+    zi: Usize = 0
+    while zi < zmm_targets.len
+      bin = zmm_targets[zi]
+      if fsutil.file_exists(bin, true)
+        cap = posix.run_capture_stdout(objdump_bin, ["objdump", "-d", bin], env_arr, "", -1)
+        if cap != nil and cap.exit_code == 0 and str.contains(cap.output, "zmm")
+          zmm_bad.push(path.basename(bin))
+        end
+      end
+      zi += 1
+    end
+    detail_z = "clean"
+    if zmm_bad.len > 0
+      detail_z = "zmm found in: " + str.join(zmm_bad, ", ")
+    end
+    results.push(CheckResult.new("ABI", "x86_64_v2 zero AVX-512 (zmm)", zmm_bad.len == 0, false, posix.monotonic_sec() - t0, detail_z))
+  end
+
+  readelf_bin = posix.resolve_in_path(env_map, "readelf")
+  if readelf_bin.len > 0
+    bad_glibc = Array[String].new()
+    gi: Usize = 0
+    while gi < elf_targets.len
+      bin = elf_targets[gi]
+      if fsutil.file_exists(bin, true)
+        cap = posix.run_capture_combined(readelf_bin, ["readelf", "-V", bin], env_arr, "")
+        if cap != nil
+          ver = find_bad_glibc(cap.output)
+          if ver.len > 0
+            bad_glibc.push("#{path.basename(bin)}(#{ver})")
+          end
+        end
+      end
+      gi += 1
+    end
+    detail_g = "clean"
+    if bad_glibc.len > 0
+      detail_g = str.join(bad_glibc, ", ")
+    end
+    results.push(CheckResult.new("ABI", "GLIBC <= 2.31 portability", bad_glibc.len == 0, false, posix.monotonic_sec() - t0, detail_g))
+  end
+
+  results
+end
+
+def normalize_engine_name(raw: String) -> String
+  s = str.to_lower(str.trim(raw))
+  if str.starts_with(s, "enginekind.")
+    s = s.slice(11, s.len).to_string
+  elsif str.starts_with(s, "engine")
+    s = s.slice(6, s.len).to_string
+  end
+  if str.starts_with(s, ".")
+    s = s.slice(1, s.len).to_string
+  end
+  if s == "sdllove" or s == "sdl_love"
+    return "sdl_love"
+  elsif s == "unity"
+    return "unity"
+  elsif s == "ue4"
+    return "ue4"
+  elsif s == "ue5"
+    return "ue5"
+  elsif s == "source"
+    return "source"
+  elsif s == "custom"
+    return "custom"
+  end
+  "generic"
+end
+
+def extract_digits_quoted_after(text: String, needle: String) -> String
+  idx = str.index_of(text, needle)
+  if idx == nil
+    return ""
+  end
+  i = idx + needle.len
+  while i < text.len and text[i] != '"' and text[i] != '\n'
+    i += 1
+  end
+  if i >= text.len or text[i] != '"'
+    return ""
+  end
+  i += 1
+  start = i
+  while i < text.len and is_digit(text[i])
+    i += 1
+  end
+  if i > start and i < text.len and text[i] == '"'
+    return text.slice(start, i).to_string
+  end
+  ""
+end
+
+def extract_ident_after(text: String, needle: String) -> String
+  idx = str.index_of(text, needle)
+  if idx == nil
+    return ""
+  end
+  i = idx + needle.len
+  while i < text.len and (text[i] == ' ' or text[i] == '\t' or text[i] == '=' or text[i] == ':')
+    i += 1
+  end
+  start = i
+  while i < text.len and (is_alnum_underscore(text[i]) or text[i] == '.')
+    i += 1
+  end
+  if i > start
+    return text.slice(start, i).to_string
+  end
+  ""
+end
+
+def scan_profile_dir(dir: String, ext: String) -> Result[StrMap, String]
+  entries = fs.list_dir(dir)?
+  out = StrMap.new()
+  i: Usize = 0
+  while i < entries.len
+    ent = entries[i]
+    nm = ent.name
+    if str.starts_with(nm, "g") and str.ends_with(nm, ext)
+      full = path.join(dir, nm)
+      if !fsutil.is_dir(full)
+        raw = fs.read_file(full)
+        if raw != nil
+          appid = ""
+          eng = ""
+          if ext == ".hln"
+            appid = extract_digits_quoted_after(raw, "appid")
+            if appid.len == 0
+              appid = extract_digits_quoted_after(raw, "make_game_profile(")
+            end
+            ek = extract_ident_after(raw, "EngineKind.")
+            if ek.len > 0
+              eng = normalize_engine_name(ek)
+            else
+              e2 = extract_ident_after(raw, "engine")
+              if e2.len > 0
+                eng = normalize_engine_name(e2)
+              end
+            end
+          elsif ext == ".go"
+            appid = extract_digits_quoted_after(raw, "AppID:")
+            eng = normalize_engine_name(extract_ident_after(raw, "Engine:"))
+          elsif ext == ".d"
+            appid = extract_digits_quoted_after(raw, "appid:")
+            ek = extract_ident_after(raw, "EngineKind.")
+            eng = normalize_engine_name(ek)
+          else
+            appid = extract_digits_quoted_after(raw, ".appid")
+            eng = normalize_engine_name(extract_ident_after(raw, ".engine"))
+          end
+          if appid.len > 0
+            out.set(appid, eng)
+          end
+        end
+      end
+    end
+    i += 1
+  end
+  Result[StrMap, String].ok(out)
+end
+
+def dir_has_game_ext(dir: String, ext: String) -> Bool
+  res = fs.list_dir(dir)
+  match res
+  when .ok(entries)
+    i: Usize = 0
+    while i < entries.len
+      nm = entries[i].name
+      if str.starts_with(nm, "g") and str.ends_with(nm, ext)
+        return true
+      end
+      i += 1
+    end
+    return false
+  when .err(_)
+    return false
+  end
+end
+
+def run_arch_checks(projects_dir: String) -> Array[CheckResult]
+  results = Array[CheckResult].new()
+
+  # 1. Cross-repo Game -> Engine profile parity check across pisco, vodka, bitters, tonic.
+  t0 = posix.monotonic_sec()
+  pisco_games_dir = path.join(projects_dir, "pisco/h/internal/gamefixes/games")
+  pisco_ext = ".hln"
+  if !fsutil.is_dir(pisco_games_dir) and fsutil.is_dir(path.join(projects_dir, "pisco/go/internal/gamefixes"))
+    pisco_games_dir = path.join(projects_dir, "pisco/go/internal/gamefixes")
+    pisco_ext = ".go"
+  end
+
+  tonic_games_dir = path.join(projects_dir, "tonic/src/games")
+  tonic_ext = ".zig"
+  tonic_d_dir = path.join(projects_dir, "tonic/src/tonic/games")
+  if fsutil.is_dir(tonic_d_dir)
+    tonic_games_dir = tonic_d_dir
+    if dir_has_game_ext(tonic_d_dir, ".hln")
+      tonic_ext = ".hln"
+    else
+      tonic_ext = ".d"
+    end
+  elsif dir_has_game_ext(tonic_games_dir, ".hln")
+    tonic_ext = ".hln"
+  end
+
+  repo_names = ["pisco", "vodka", "bitters", "tonic"]
+  repo_dirs = [
+    pisco_games_dir,
+    path.join(projects_dir, "vodka/vodka/src/ntdll/games"),
+    path.join(projects_dir, "bitters/src/games"),
+    tonic_games_dir
+  ]
+  repo_exts = [pisco_ext, ".zig", ".zig", tonic_ext]
+
+  maps = Array[StrMap?].new()
+  parity_errs = Array[String].new()
+  ri: Usize = 0
+  while ri < repo_names.len
+    sres = scan_profile_dir(repo_dirs[ri], repo_exts[ri])
+    match sres
+    when .ok(m)
+      maps.push(m)
+    when .err(e)
+      parity_errs.push("#{repo_names[ri]}: #{e}")
+      maps.push(nil)
+    end
+    ri += 1
+  end
+
+  base_opt = maps[0]
+  base_count: Usize = 0
+  if base_opt != nil
+    base = base_opt
+    base_count = base.len()
+    base_keys = base.all_keys()
+    fsutil.sort_strings(base_keys)
+    oi: Usize = 1
+    while oi < repo_names.len
+      other_opt = maps[oi]
+      if other_opt != nil
+        other = other_opt
+        rname = repo_names[oi]
+        bi: Usize = 0
+        while bi < base_keys.len
+          aid = base_keys[bi]
+          eng = base.get(aid) ?? ""
+          oeng = other.get(aid)
+          if oeng == nil
+            parity_errs.push("#{rname} missing appid #{aid}")
+          elsif oeng != eng
+            parity_errs.push("#{rname} appid #{aid} engine=#{oeng} != pisco(#{eng})")
+          end
+          bi += 1
+        end
+        okeys = other.all_keys()
+        fsutil.sort_strings(okeys)
+        ki: Usize = 0
+        while ki < okeys.len
+          oaid = okeys[ki]
+          if !base.has(oaid)
+            parity_errs.push("#{rname} has extra appid #{oaid} not in pisco")
+          end
+          ki += 1
+        end
+      end
+      oi += 1
+    end
+  end
+
+  p_detail = "#{base_count} titles synced across 4 repos"
+  if parity_errs.len > 0
+    p_detail = str.join(parity_errs, "; ")
+  end
+  results.push(CheckResult.new("ARCH", "Cross-repo profile parity (pisco/vodka/bitters/tonic)", parity_errs.len == 0, false, posix.monotonic_sec() - t0, p_detail))
+
+  # 2. Tier-1 Core zero-leak static lint (no game names/AppIDs in production Core files).
+  t1 = posix.monotonic_sec()
+  leak_tokens = [
+    "548430", "2784470", "2379780", "739630", "374320",
+    "FSD-Win64", "9Kings", "Balatro", "Phasmophobia", "DarkSoulsIII"
+  ]
+  core_dirs = [
+    path.join(projects_dir, "bitters/src/d3d11"),
+    path.join(projects_dir, "bitters/src/dxgi"),
+    path.join(projects_dir, "bitters/src/shader"),
+    path.join(projects_dir, "bitters/src/vk"),
+    path.join(projects_dir, "vodka/vodka/src/ntdll")
+  ]
+  leaks = Array[String].new()
+  ci: Usize = 0
+  while ci < core_dirs.len
+    root = core_dirs[ci]
+    res = fs.list_dir(root)
+    match res
+    when .ok(entries)
+      ei: Usize = 0
+      while ei < entries.len
+        nm = entries[ei].name
+        full = path.join(root, nm)
+        if !fsutil.is_dir(full) and (str.ends_with(nm, ".zig") or (str.ends_with(nm, ".hln") and !str.ends_with(nm, "_test.hln")))
+          if nm != "contracts_test.zig" and nm != "game_fixes.zig"
+            raw = fs.read_file(full)
+            if raw != nil
+              prod = raw
+              tidx = str.index_of(prod, "\ntest \"")
+              if tidx != nil
+                prod = prod.slice(0, tidx).to_string
+              end
+              ti: Usize = 0
+              while ti < leak_tokens.len
+                if str.contains(prod, leak_tokens[ti])
+                  leaks.push("#{nm}:#{leak_tokens[ti]}")
+                end
+                ti += 1
+              end
+            end
+          end
+        end
+        ei += 1
+      end
+    when .err(_)
+      # skip missing
+    end
+    ci += 1
+  end
+
+  l_detail = "zero game leaks in Tier-1 Core"
+  if leaks.len > 0
+    l_detail = str.join(leaks, ", ")
+  end
+  results.push(CheckResult.new("ARCH", "Tier-1 Core zero-leak static lint (vodka/bitters)", leaks.len == 0, false, posix.monotonic_sec() - t1, l_detail))
+  results
+end
+
+def pattern_matches_line(pat: String, line: String) -> Bool
+  alts = str.split(pat, '|')
+  i: Usize = 0
+  while i < alts.len
+    a = alts[i]
+    if a.len > 0 and str.contains(line, a)
+      return true
+    end
+    i += 1
+  end
+  false
+end
+
+def live_label(g: GameSpec) -> String
+  "[#{g.tier}] #{g.name} (#{g.appid})"
+end
+
+def missing_install_result(g: GameSpec) -> CheckResult?
+  if g.abs_exe.len > 0
+    return nil
+  end
+  label = live_label(g)
+  if g.tier == "core"
+    return CheckResult.new("LIVE", label, false, false, 0.0, "core canary is not installed")
+  end
+  CheckResult.new("LIVE", label, true, true, 0.0, "not installed")
+end
+
+class LineOracle
+  g: GameSpec
+  matched_fail: String
+  matched_or: String
+  req_hit: Array[Bool]
+  present_index: I64
+  pixel_gate_passed: Bool
+  have_probe: Bool
+  best_probe: FrameProbeSample
+  swap_w: I64
+  swap_h: I64
+  swap_ok: Bool
+
+  def initialize(@g: GameSpec)
+    @matched_fail = ""
+    @matched_or = ""
+    @req_hit = Array[Bool].new()
+    i: Usize = 0
+    while i < @g.required_patterns.len
+      @req_hit.push(false)
+      i += 1
+    end
+    @present_index = 0
+    @pixel_gate_passed = false
+    @have_probe = false
+    @best_probe = FrameProbeSample.new(0, 0, 0, 0, 0, 0, "")
+    @swap_w = 0
+    @swap_h = 0
+    @swap_ok = false
+  end
+
+  def observe(line: String) -> Void
+    if @matched_fail.len == 0
+      i: Usize = 0
+      while i < @g.fail_patterns.len
+        if pattern_matches_line(@g.fail_patterns[i], line)
+          @matched_fail = line
+          break
+        end
+        i += 1
+      end
+    end
+    if @matched_or.len == 0
+      j: Usize = 0
+      while j < @g.success_patterns.len
+        if pattern_matches_line(@g.success_patterns[j], line)
+          @matched_or = line
+          break
+        end
+        j += 1
+      end
+    end
+    k: Usize = 0
+    while k < @g.required_patterns.len
+      if !@req_hit[k] and pattern_matches_line(@g.required_patterns[k], line)
+        @req_hit[k] = true
+      end
+      k += 1
+    end
+    pidx = parse_present_index(line)
+    if pidx != nil and pidx > @present_index
+      @present_index = pidx
+    end
+    if @g.probe_pixels
+      sample = parse_frame_probe(line)
+      if sample != nil
+        if @g.min_probe_frame == 0 or sample.frame >= @g.min_probe_frame
+          if !@have_probe or sample.mean_luma > @best_probe.mean_luma or (sample.mean_luma == @best_probe.mean_luma and sample.buckets > @best_probe.buckets)
+            @best_probe = sample
+            @have_probe = true
+          end
+        end
+        if probe_meets_gate(sample, @g)
+          @pixel_gate_passed = true
+        end
+      end
+    end
+    sw = parse_swap_size(line)
+    if sw != nil
+      meets = (sw.w >= @g.min_swap_width and sw.h >= @g.min_swap_height)
+      if meets and (@g.min_swap_width > 0 or @g.min_swap_height > 0)
+        @swap_ok = true
+        @swap_w = sw.w
+        @swap_h = sw.h
+      elsif !@swap_ok
+        @swap_w = sw.w
+        @swap_h = sw.h
+      end
+    end
+  end
+
+  def requirements_met() -> Bool
+    if @g.min_present_index > 0 and !present_clears_minimum(@present_index, @g.min_present_index)
+      return false
+    end
+    if @g.probe_pixels and !@pixel_gate_passed
+      return false
+    end
+    if (@g.min_swap_width > 0 or @g.min_swap_height > 0) and !@swap_ok
+      return false
+    end
+    if @g.required_patterns.len > 0
+      i: Usize = 0
+      while i < @req_hit.len
+        if !@req_hit[i]
+          return false
+        end
+        i += 1
+      end
+      return true
+    end
+    if @g.success_patterns.len > 0
+      return @matched_or.len > 0
+    end
+    @g.min_present_index > 0 or @g.probe_pixels
+  end
+
+  def success_detail() -> String
+    detail = @matched_or
+    if detail.len == 0 and @present_index > 0
+      detail = "bitters-present-gpu ##{@present_index}"
+    end
+    if detail.len == 0
+      i: Usize = 0
+      while i < @req_hit.len
+        if @req_hit[i]
+          if detail.len > 0
+            detail = detail + " | "
+          end
+          detail = detail + @g.required_patterns[i]
+        end
+        i += 1
+      end
+    end
+    if @g.probe_pixels and @have_probe
+      if detail.len > 0
+        detail = detail + " | "
+      end
+      detail = detail + "pixels ##{@best_probe.frame} luma=#{@best_probe.mean_luma} nonblack=#{@best_probe.non_black_pct}% buckets=#{@best_probe.buckets}"
+    end
+    if @swap_ok
+      if detail.len > 0
+        detail = detail + " | "
+      end
+      detail = detail + "swap #{@swap_w}x#{@swap_h}"
+    end
+    detail
+  end
+end
+
+def evaluate_lines(g: GameSpec, lines: Array[String]) -> EvalResult
+  o = LineOracle.new(g)
+  i: Usize = 0
+  while i < lines.len
+    o.observe(lines[i])
+    i += 1
+  end
+  if o.matched_fail.len > 0
+    return EvalResult.new(false, "crash/error: " + o.matched_fail)
+  end
+  if g.probe_pixels and !o.pixel_gate_passed
+    return EvalResult.new(false, "pixel regression gate failed")
+  end
+  if o.requirements_met()
+    return EvalResult.new(true, o.success_detail())
+  end
+  if (g.min_swap_width > 0 or g.min_swap_height > 0) and !o.swap_ok
+    if o.swap_w > 0
+      return EvalResult.new(false, "swap #{o.swap_w}x#{o.swap_h} below #{g.min_swap_width}x#{g.min_swap_height}")
+    end
+    return EvalResult.new(false, "no sized SwapBuffers line")
+  end
+  EvalResult.new(false, "milestone not reached")
+end
+
+def default_bitters_trace(g: GameSpec) -> Bool
+  g.tier == "catalog"
+end
+
+def build_live_env(base_env: Array[String], g: GameSpec, compat_data: String, steam_client: String, extra_env: Array[String]) -> StrMap
+  env_map = StrMap.new()
+  i: Usize = 0
+  while i < base_env.len
+    kv = base_env[i]
+    eq = str.index_of(kv, "=")
+    if eq != nil
+      env_map.set(kv.slice(0, eq).to_string, kv.slice(eq + 1, kv.len).to_string)
+    end
+    i += 1
+  end
+  env_map.set("STEAM_COMPAT_DATA_PATH", compat_data)
+  env_map.set("STEAM_COMPAT_CLIENT_INSTALL_PATH", steam_client)
+  env_map.set("SteamAppId", g.appid)
+  env_map.set("SteamGameId", g.appid)
+  env_map.set("STEAM_COMPAT_APP_ID", g.appid)
+  if default_bitters_trace(g) and !env_map.has("BITTERS_TRACE")
+    env_map.set("BITTERS_TRACE", "1")
+  end
+  if g.probe_pixels and !env_map.has("BITTERS_REGRESS_PROBE")
+    env_map.set("BITTERS_REGRESS_PROBE", "1")
+  end
+  j: Usize = 0
+  while j < extra_env.len
+    kv = extra_env[j]
+    eq = str.index_of(kv, "=")
+    if eq != nil
+      env_map.set(kv.slice(0, eq).to_string, kv.slice(eq + 1, kv.len).to_string)
+    end
+    j += 1
+  end
+  k: Usize = 0
+  while k < g.launch_env.len
+    kv = g.launch_env[k]
+    eq = str.index_of(kv, "=")
+    if eq != nil
+      env_map.set(kv.slice(0, eq).to_string, kv.slice(eq + 1, kv.len).to_string)
+    end
+    k += 1
+  end
+  env_map
+end
+
+def parse_xwayland_display(line: String) -> String
+  needle = "xserver listening on display :"
+  idx = str.index_of(line, needle)
+  if idx == nil
+    return ""
+  end
+  start = idx + needle.len
+  i = start
+  while i < line.len and is_digit(line[i])
+    i += 1
+  end
+  if i == start
+    return ""
+  end
+  ":" + line.slice(start, i).to_string
+end
+
+class HeadlessSession
+  pid: I32
+  read_fd: I32
+  wayland_display: String
+  x11_display: String
+  xdg_runtime_dir: String
+  own_runtime_dir: Bool
+  renderer: String
+
+  def initialize(
+    @pid: I32,
+    @read_fd: I32,
+    @wayland_display: String,
+    @x11_display: String,
+    @xdg_runtime_dir: String,
+    @own_runtime_dir: Bool,
+    @renderer: String
+  )
+  end
+
+  def env_overrides() -> Array[String]
+    out = [
+      "XDG_RUNTIME_DIR=" + @xdg_runtime_dir,
+      "XDG_SESSION_TYPE=wayland",
+      "WAYLAND_DISPLAY=" + @wayland_display
+    ]
+    if @x11_display.len > 0
+      out.push("DISPLAY=" + @x11_display)
+    end
+    out
+  end
+
+  def close() -> Void
+    if @pid > 0
+      _ = posix.kill_pid(0 - @pid, posix.sigterm)
+      t0 = posix.monotonic_sec()
+      exited = false
+      while posix.monotonic_sec() - t0 < 1.5
+        if posix.waitpid_nohang(@pid) != nil
+          exited = true
+          break
+        end
+        time.sleep_ms(40)
+      end
+      if !exited
+        _ = posix.kill_pid(0 - @pid, posix.sigkill)
+        _ = posix.waitpid_blocking(@pid)
+      end
+      @pid = -1
+    end
+    if @read_fd >= 0
+      posix.close_fd(@read_fd)
+      @read_fd = -1
+    end
+    if @xdg_runtime_dir.len > 0 and @wayland_display.len > 0
+      _ = fs.remove(path.join(@xdg_runtime_dir, @wayland_display))
+      _ = fs.remove(path.join(@xdg_runtime_dir, @wayland_display + ".lock"))
+    end
+    if @own_runtime_dir and @xdg_runtime_dir.len > 0
+      _ = fs.remove_all(@xdg_runtime_dir)
+    end
+  end
+end
+
+def start_headless_weston() -> Result[HeadlessSession, String]
+  env_map = posix.read_os_env()
+  weston_bin = posix.resolve_in_path(env_map, "weston")
+  if weston_bin.len == 0
+    return Result[HeadlessSession, String].err("weston not found in PATH")
+  end
+
+  xdg_dir = env_map.get("XDG_RUNTIME_DIR") ?? ""
+  own_dir = false
+  if xdg_dir.len == 0
+    tmp = posix.make_temp_dir("pisco-regress-wl-")
+    if tmp == nil
+      return Result[HeadlessSession, String].err("failed to create temp XDG_RUNTIME_DIR")
+    end
+    _ = fs.chmod(tmp, 448)
+    xdg_dir = tmp
+    own_dir = true
+  end
+
+  sock_name = "pisco-regress-#{process.pid()}"
+  renderers = ["gl", "pixman"]
+  last_err = "weston failed to start"
+
+  ri: Usize = 0
+  while ri < renderers.len
+    renderer = renderers[ri]
+    _ = fs.remove(path.join(xdg_dir, sock_name))
+    _ = fs.remove(path.join(xdg_dir, sock_name + ".lock"))
+
+    w_env = Array[String].new()
+    all_env = posix.env_map_to_array(env_map)
+    ei: Usize = 0
+    while ei < all_env.len
+      kv = all_env[ei]
+      if !str.starts_with(kv, "DISPLAY=") and !str.starts_with(kv, "WAYLAND_DISPLAY=") and !str.starts_with(kv, "XDG_RUNTIME_DIR=")
+        w_env.push(kv)
+      end
+      ei += 1
+    end
+    w_env.push("XDG_RUNTIME_DIR=" + xdg_dir)
+
+    argv = [
+      weston_bin,
+      "--backend=headless",
+      "--renderer=" + renderer,
+      "--no-config",
+      "--idle-time=0",
+      "--width=1920",
+      "--height=1080",
+      "--socket=" + sock_name,
+      "--xwayland"
+    ]
+    sp = posix.spawn_combined_pipe(weston_bin, argv, w_env, "", true)
+    if sp == nil
+      last_err = "failed to spawn weston (#{renderer})"
+      ri += 1
+      next
+    end
+    posix.set_fd_nonblock(sp.read_fd)
+
+    sock_path = path.join(xdg_dir, sock_name)
+    t0 = posix.monotonic_sec()
+    xdisp = ""
+    started = false
+    early_exit = false
+    pending = ""
+    buf = Heap.alloc_slice[U8](4096)
+
+    while posix.monotonic_sec() - t0 < 4.0
+      if posix.poll_fd_readable(sp.read_fd, 40)
+        n = posix.read_fd(sp.read_fd, buf)
+        if n > 0
+          pending = pending + buf.slice(0, n.to_usize).to_string
+          while true
+            nl = str.index_of(pending, "\n")
+            if nl == nil
+              break
+            end
+            ln = pending.slice(0, nl).to_string
+            pending = pending.slice(nl + 1, pending.len).to_string
+            if xdisp.len == 0
+              xd = parse_xwayland_display(ln)
+              if xd.len > 0
+                xdisp = xd
+              end
+            end
+          end
+        end
+      end
+      ex = posix.waitpid_nohang(sp.pid)
+      if ex != nil
+        early_exit = true
+        last_err = "weston (#{renderer}) exited early: exit #{ex}"
+        break
+      end
+      if fsutil.file_exists(sock_path, true) and xdisp.len > 0
+        started = true
+        break
+      end
+    end
+    Heap.free_slice(buf)
+
+    if !early_exit and !started and fsutil.file_exists(sock_path, true)
+      started = true
+    end
+    if started
+      return Result[HeadlessSession, String].ok(HeadlessSession.new(sp.pid, sp.read_fd, sock_name, xdisp, xdg_dir, own_dir, renderer))
+    end
+    if !early_exit
+      _ = posix.kill_pid(0 - sp.pid, posix.sigkill)
+      _ = posix.waitpid_blocking(sp.pid)
+      last_err = "weston (#{renderer}) timed out waiting for headless socket"
+    end
+    posix.close_fd(sp.read_fd)
+    ri += 1
+  end
+
+  if own_dir
+    _ = fs.remove_all(xdg_dir)
+  end
+  Result[HeadlessSession, String].err(last_err)
+end
+
+def format_dec1(val: F64) -> String
+  tenths = (val * 10.0 + 0.5).to_i64
+  if tenths < 0
+    tenths = 0
+  end
+  whole = tenths / 10
+  frac = tenths % 10
+  "#{whole}.#{frac}"
+end
+
+def run_live_game(g: GameSpec, pisco_dir: String, steam_client: String, timeout_override: I64, extra_env: Array[String], tail_lines: I64) -> CheckResult
+  label = live_label(g)
+  miss = missing_install_result(g)
+  if miss != nil
+    return miss
+  end
+
+  timeout = g.timeout_sec
+  if timeout_override > 0
+    timeout = timeout_override
+  end
+
+  pisco_bin = path.join(pisco_dir, "pisco")
+  compat_data = path.join(path.join(path.join(g.steam_lib, "steamapps"), "compatdata"), g.appid)
+  _ = fs.mkdir_all(compat_data)
+
+  base_env = posix.env_map_to_array(posix.read_os_env())
+  env_map = build_live_env(base_env, g, compat_data, steam_client, extra_env)
+  env_arr = posix.env_map_to_array(env_map)
+
+  t0 = posix.monotonic_sec()
+  sp = posix.spawn_combined_pipe(pisco_bin, [pisco_bin, "run", g.abs_exe], env_arr, path.dirname(g.abs_exe), true)
+  if sp == nil
+    return CheckResult.new("LIVE", label, false, false, 0.0, "start error: failed to spawn #{pisco_bin}")
+  end
+  posix.set_fd_nonblock(sp.read_fd)
+
+  oracle = LineOracle.new(g)
+  all_lines = Array[String].new()
+  terminated = false
+  term_time: F64 = 0.0
+  killed_hard = false
+  wait_code: I32? = nil
+  pipe_open = true
+  pending = ""
+  buf = Heap.alloc_slice[U8](8192)
+  defer Heap.free_slice(buf)
+
+  while pipe_open or wait_code == nil
+    now = posix.monotonic_sec()
+    elapsed = now - t0
+
+    if pipe_open and posix.poll_fd_readable(sp.read_fd, 100)
+      n = posix.read_fd(sp.read_fd, buf)
+      if n > 0
+        pending = pending + buf.slice(0, n.to_usize).to_string
+        while true
+          nl = str.index_of(pending, "\n")
+          if nl == nil
+            break
+          end
+          ln = str.trim_right(pending.slice(0, nl).to_string, "\r")
+          pending = pending.slice(nl + 1, pending.len).to_string
+          all_lines.push(ln)
+          oracle.observe(ln)
+          if oracle.matched_fail.len > 0 and !terminated
+            terminated = true
+            term_time = posix.monotonic_sec()
+            _ = posix.kill_pid(0 - sp.pid, posix.sigterm)
+          end
+          if oracle.matched_fail.len == 0 and oracle.requirements_met() and (posix.monotonic_sec() - t0) >= g.min_run_sec and !terminated
+            terminated = true
+            term_time = posix.monotonic_sec()
+            _ = posix.kill_pid(0 - sp.pid, posix.sigterm)
+          end
+        end
+      elsif n == 0
+        pipe_open = false
+      end
+    elsif !pipe_open
+      time.sleep_ms(50)
+    end
+
+    now = posix.monotonic_sec()
+    elapsed = now - t0
+    if !terminated
+      if (oracle.matched_fail.len == 0 and oracle.requirements_met() and elapsed >= g.min_run_sec) or elapsed >= timeout.to_f64
+        terminated = true
+        term_time = now
+        _ = posix.kill_pid(0 - sp.pid, posix.sigterm)
+      end
+    elsif !killed_hard and (now - term_time) >= 2.5
+      killed_hard = true
+      _ = posix.kill_pid(0 - sp.pid, posix.sigkill)
+    end
+
+    if wait_code == nil
+      wc = posix.waitpid_nohang(sp.pid)
+      if wc != nil
+        wait_code = wc
+        if !terminated
+          terminated = true
+          term_time = now
+          _ = posix.kill_pid(0 - sp.pid, posix.sigterm)
+        end
+      end
+    end
+  end
+
+  if pending.len > 0
+    ln = str.trim_right(pending, "\r")
+    all_lines.push(ln)
+    oracle.observe(ln)
+  end
+  posix.close_fd(sp.read_fd)
+  dur = posix.monotonic_sec() - t0
+
+  if tail_lines > 0 and all_lines.len > 0
+    start_i: Usize = 0
+    if all_lines.len.to_i64 > tail_lines
+      start_i = (all_lines.len.to_i64 - tail_lines).to_usize
+    end
+    puts("  --- tail (#{g.slug}) ---")
+    ti = start_i
+    while ti < all_lines.len
+      puts("  #{all_lines[ti]}")
+      ti += 1
+    end
+  end
+
+  if oracle.matched_fail.len > 0
+    return CheckResult.new("LIVE", label, false, false, dur, "crash/error: " + oracle.matched_fail)
+  end
+  if g.probe_pixels and !oracle.pixel_gate_passed
+    if oracle.have_probe
+      bp = oracle.best_probe
+      return CheckResult.new("LIVE", label, false, false, dur, "pixel regression gate failed (best ##{bp.frame}: luma=#{bp.mean_luma}<#{g.min_mean_luma} nonblack=#{bp.non_black_pct}%<#{g.min_non_black_pct}% buckets=#{bp.buckets}<#{g.min_color_buckets})")
+    end
+    return CheckResult.new("LIVE", label, false, false, dur, "pixel regression gate failed (no bitters-frame-probe emitted within #{format_dec1(dur)}s)")
+  end
+  if oracle.requirements_met()
+    return CheckResult.new("LIVE", label, true, false, dur, oracle.success_detail())
+  end
+  if (g.min_swap_width > 0 or g.min_swap_height > 0) and !oracle.swap_ok
+    if oracle.swap_w > 0
+      return CheckResult.new("LIVE", label, false, false, dur, "swap #{oracle.swap_w}x#{oracle.swap_h} below #{g.min_swap_width}x#{g.min_swap_height}")
+    end
+    return CheckResult.new("LIVE", label, false, false, dur, "no sized SwapBuffers line")
+  end
+  if wait_code != nil and wait_code != 0
+    return CheckResult.new("LIVE", label, false, false, dur, "exited early without milestone (exit #{wait_code})")
+  end
+  CheckResult.new("LIVE", label, false, false, dur, "timed out after #{format_dec1(dur)}s without milestone")
+end
+
+def pad_right(s: String, width: Usize) -> String
+  if s.len >= width
+    return s
+  end
+  s + str.repeat(" ", (width - s.len).to_i64)
+end
+
+def print_result(r: CheckResult) -> Void
+  tag = "PASS"
+  if r.skipped
+    tag = "SKIP"
+  elsif !r.passed
+    tag = "FAIL"
+  end
+  puts("[#{tag}] #{pad_right(r.category, 4)} #{r.name} in #{format_dec1(r.duration)}s | #{r.detail}")
+end
+
+def results_to_json(results: Array[CheckResult]) -> String
+  arr = Array[JsonValue].new()
+  i: Usize = 0
+  while i < results.len
+    r = results[i]
+    fs_arr = Array[JsonField].new()
+    fs_arr.push(JsonField.new("category", json.j_str(r.category)))
+    fs_arr.push(JsonField.new("name", json.j_str(r.name)))
+    fs_arr.push(JsonField.new("passed", json.j_bool(r.passed)))
+    if r.skipped
+      fs_arr.push(JsonField.new("skipped", json.j_bool(true)))
+    end
+    fs_arr.push(JsonField.new("duration_sec", json.j_num(r.duration)))
+    fs_arr.push(JsonField.new("detail", json.j_str(r.detail)))
+    arr.push(json.j_obj(fs_arr))
+    i += 1
+  end
+  json.stringify(json.j_arr(arr)) + "\n"
+end
+
+def regress_usage() -> String
+  s = "Usage: pisco-regress [flags]\n\n"
+  s = s + "Post-deploy regression gate for the Pisco / Vodka / Bitters / Tonic stack.\n\n"
+  s = s + "Flags:\n"
+  s = s + "  -list                 List all known and auto-discovered Steam games\n"
+  s = s + "  -all                  Run live tests for every installed Windows game\n"
+  s = s + "  -bringup              Also run bring-up titles\n"
+  s = s + "  -only <slugs>         Comma-separated list of game slugs to run live\n"
+  s = s + "  -skip-unit            Skip unit and contract test suites\n"
+  s = s + "  -skip-abi             Skip deployed binary ABI and sync checks\n"
+  s = s + "  -skip-live            Skip live game launch smoke checks\n"
+  s = s + "  -visible              Show live game windows instead of headless weston\n"
+  s = s + "  -timeout <sec>        Override per-game live timeout in seconds\n"
+  s = s + "  -min-run <sec>        Override minimum live run duration in seconds\n"
+  s = s + "  -tail <N>             Print last N output lines per live game\n"
+  s = s + "  -json <path>          Write JSON summary report to path\n"
+  s = s + "  -pisco-dir <dir>      Deployed Pisco compatibility tool directory\n"
+  s = s + "  -steam-client <dir>   Local Steam client directory\n"
+  s = s + "  -projects-dir <dir>   Parent directory containing pisco/vodka/bitters repos\n"
+  s = s + "  -env <KEY=VAL>        Extra environment variable for live runs (repeatable)\n"
+  s + "  -steam-lib <dir>      Additional Steam library path (repeatable)\n"
+end
+
+def parse_f64_simple(s: String) -> F64
+  t = str.trim(s)
+  dot = str.index_of(t, ".")
+  if dot == nil
+    return (str.parse_i64(t) ?? 0).to_f64
+  end
+  w = (str.parse_i64(t.slice(0, dot).to_string) ?? 0).to_f64
+  frac_s = t.slice(dot + 1, t.len).to_string
+  f = (str.parse_i64(frac_s) ?? 0).to_f64
+  scale: F64 = 1.0
+  i: Usize = 0
+  while i < frac_s.len
+    scale *= 10.0
+    i += 1
+  end
+  w + (f / scale)
+end
+
+def strip_flag_dashes(arg: String) -> String
+  if str.starts_with(arg, "--")
+    return arg.slice(2, arg.len).to_string
+  end
+  if str.starts_with(arg, "-")
+    return arg.slice(1, arg.len).to_string
+  end
+  arg
+end
+
+def run_main(args: Array[String]) -> I32
+  home = env.home_dir() ?? ""
+  pisco_dir = path.join(home, ".local/share/Steam/compatibilitytools.d/Pisco")
+  steam_client = path.join(home, ".local/share/Steam")
+  projects_dir = path.join(home, "Projects")
+
+  list_only = false
+  run_all = false
+  run_bringup = false
+  only_slugs = ""
+  skip_unit = false
+  skip_abi = false
+  skip_live = false
+  visible = false
+  timeout_sec: I64 = 0
+  min_run_sec: F64 = 0.0
+  tail_lines: I64 = 0
+  json_out = ""
+  extra_env = Array[String].new()
+  extra_libs = Array[String].new()
+
+  ai: Usize = 1
+  while ai < args.len
+    raw = args[ai]
+    if raw == "-h" or raw == "--help" or raw == "-help"
+      process.print(regress_usage())
+      return 0
+    end
+    key = strip_flag_dashes(raw)
+    inline_val: String? = nil
+    eq = str.index_of(key, "=")
+    if eq != nil
+      inline_val = key.slice(eq + 1, key.len).to_string
+      key = key.slice(0, eq).to_string
+    end
+
+    if key == "list"
+      list_only = true
+    elsif key == "all"
+      run_all = true
+    elsif key == "bringup"
+      run_bringup = true
+    elsif key == "skip-unit"
+      skip_unit = true
+    elsif key == "skip-abi"
+      skip_abi = true
+    elsif key == "skip-live"
+      skip_live = true
+    elsif key == "visible"
+      visible = true
+    elsif key == "only" or key == "timeout" or key == "min-run" or key == "tail" or key == "json" or key == "pisco-dir" or key == "steam-client" or key == "projects-dir" or key == "env" or key == "steam-lib"
+      val = ""
+      if inline_val != nil
+        val = inline_val
+      elsif ai + 1 < args.len
+        ai += 1
+        val = args[ai]
+      else
+        process.eputs("pisco-regress: missing value for -#{key}")
+        return 2
+      end
+      if key == "only"
+        only_slugs = val
+      elsif key == "timeout"
+        timeout_sec = str.parse_i64(val) ?? 0
+      elsif key == "min-run"
+        min_run_sec = parse_f64_simple(val)
+      elsif key == "tail"
+        tail_lines = str.parse_i64(val) ?? 0
+      elsif key == "json"
+        json_out = val
+      elsif key == "pisco-dir"
+        pisco_dir = val
+      elsif key == "steam-client"
+        steam_client = val
+      elsif key == "projects-dir"
+        projects_dir = val
+      elsif key == "env"
+        extra_env.push(val)
+      elsif key == "steam-lib"
+        extra_libs.push(val)
+      end
+    else
+      process.eputs("pisco-regress: unknown flag '#{raw}'")
+      process.print(regress_usage())
+      return 2
+    end
+    ai += 1
+  end
+
+  steam_libs = parse_steam_libraries(steam_client, extra_libs)
+  resolved = resolve_installed_games(steam_libs)
+  games = resolved.games
+  native_skipped = resolved.native_skipped
+
+  if list_only
+    puts("Discovered Steam libraries (#{steam_libs.len}): #{str.join(steam_libs, ", ")}")
+    i: Usize = 0
+    while i < games.len
+      g = games[i]
+      status = "MISSING"
+      if g.abs_exe.len > 0
+        status = "FOUND"
+      end
+      puts("  #{pad_right(status, 8)} [#{pad_right(g.tier, 7)}] #{pad_right(g.slug, 16)} (#{pad_right(g.appid, 7)}) #{pad_right(g.name, 34)} #{g.notes}")
+      i += 1
+    end
+    j: Usize = 0
+    while j < native_skipped.len
+      ns = native_skipped[j]
+      puts("  SKIP-NAT [native ] #{pad_right(slugify(ns.name), 16)} (#{pad_right(ns.appid, 7)}) #{ns.name}")
+      j += 1
+    end
+    return 0
+  end
+
+  results = Array[CheckResult].new()
+
+  if !skip_unit
+    ur = run_unit_tests(projects_dir)
+    ui: Usize = 0
+    while ui < ur.len
+      results.push(ur[ui])
+      print_result(ur[ui])
+      ui += 1
+    end
+    ar = run_arch_checks(projects_dir)
+    ari: Usize = 0
+    while ari < ar.len
+      results.push(ar[ari])
+      print_result(ar[ari])
+      ari += 1
+    end
+  end
+
+  if !skip_abi
+    abr = run_abi_checks(pisco_dir)
+    abi: Usize = 0
+    while abi < abr.len
+      results.push(abr[abi])
+      print_result(abr[abi])
+      abi += 1
+    end
+  end
+
+  if !skip_live
+    live_env = Array[String].new()
+    active_hs: HeadlessSession? = nil
+    if !visible
+      hres = start_headless_weston()
+      match hres
+      when .ok(hs)
+        active_hs = hs
+        puts("[INFO] Headless display active: weston (#{hs.renderer}, WAYLAND_DISPLAY=#{hs.wayland_display}, DISPLAY=#{hs.x11_display}, 1920x1080)")
+        ovs = hs.env_overrides()
+        oi: Usize = 0
+        while oi < ovs.len
+          live_env.push(ovs[oi])
+          oi += 1
+        end
+      when .err(e)
+        puts("[INFO] Headless weston unavailable (#{e}); falling back to host display")
+      end
+    end
+    eei: Usize = 0
+    while eei < extra_env.len
+      live_env.push(extra_env[eei])
+      eei += 1
+    end
+
+    only_set = StrMap.new()
+    if only_slugs.len > 0
+      parts = str.split(only_slugs, ',')
+      pi: Usize = 0
+      while pi < parts.len
+        t = str.trim(parts[pi])
+        if t.len > 0
+          only_set.set(t, "1")
+        end
+        pi += 1
+      end
+    end
+
+    gi: Usize = 0
+    while gi < games.len
+      g = games[gi]
+      should_run = false
+      if only_set.len() > 0
+        if only_set.has(g.slug) or only_set.has(g.appid)
+          should_run = true
+        end
+      elsif run_all or g.tier == "core" or (run_bringup and g.tier == "bringup")
+        should_run = true
+      end
+      if should_run
+        if min_run_sec > g.min_run_sec
+          g.min_run_sec = min_run_sec
+        end
+        r = run_live_game(g, pisco_dir, steam_client, timeout_sec, live_env, tail_lines)
+        results.push(r)
+        print_result(r)
+      end
+      gi += 1
+    end
+
+    if active_hs != nil
+      active_hs.close()
+    end
+  end
+
+  if json_out.len > 0
+    _ = fs.write_file(json_out, results_to_json(results))
+  end
+
+  passed: I64 = 0
+  failed: I64 = 0
+  skipped: I64 = 0
+  ri: Usize = 0
+  while ri < results.len
+    r = results[ri]
+    if r.skipped
+      skipped += 1
+    elsif r.passed
+      passed += 1
+    else
+      failed += 1
+    end
+    ri += 1
+  end
+  puts("\nSummary: #{passed} passed, #{failed} failed, #{skipped} skipped")
+  if failed > 0
+    return 1
+  end
+  0
+end

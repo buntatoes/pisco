@@ -1,0 +1,17 @@
+# SPDX-License-Identifier: Apache-2.0
+# Copyright (c) 2026 buntatoes
+
+import "std/test" as t
+import "internal/settings" as settings
+
+def test_parse_user_settings_py() -> Void
+  sample = "# User settings\nuser_settings = {\n    # \"COMMENTED\": \"1\",\n    \"_comment\": \"ignored\",\n    \"PROTON_LOG\": \"1\",\n    'PROTON_ENABLE_WAYLAND': '1',\n    \"VODKADEBUG\": \"+waylanddrv,+timestamp\", # inline comment\n}\n"
+  entries = settings.parse_user_settings_py(sample)
+  t.assert_eq_i64(entries.len.to_i64, 3, "3 entries parsed")
+  t.assert_eq_str(entries[0].key, "PROTON_LOG", "entry 0 key")
+  t.assert_eq_str(entries[0].value, "1", "entry 0 val")
+  t.assert_eq_str(entries[1].key, "PROTON_ENABLE_WAYLAND", "entry 1 key")
+  t.assert_eq_str(entries[1].value, "1", "entry 1 val")
+  t.assert_eq_str(entries[2].key, "VODKADEBUG", "entry 2 key")
+  t.assert_eq_str(entries[2].value, "+waylanddrv,+timestamp", "entry 2 val")
+end

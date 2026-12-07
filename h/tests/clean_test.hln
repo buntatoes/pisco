@@ -1,0 +1,116 @@
+# SPDX-License-Identifier: Apache-2.0
+# Copyright (c) 2026 buntatoes
+
+import "std/fs" as fs
+import "std/path" as path
+import "std/str" as str
+import "std/test" as t
+import "internal/posix" as posix
+import "cmd/pisco_clean/clean_lib" as cl
+
+def test_collect_targets_finds_zig_cache_and_logs() -> Void
+  tmp_opt = posix.make_temp_dir("pisco_clean_h_test_")
+  t.assert(tmp_opt != nil, "make_temp_dir")
+  if tmp_opt == nil
+    return
+  end
+  tmp = tmp_opt
+  defer fs.remove_all(tmp)
+
+  proj = path.join(tmp, "Projects")
+  home = path.join(tmp, "home")
+  cache_dir = path.join(path.join(proj, "pisco"), ".zig-cache")
+  t.assert(fs.mkdir_all(cache_dir), "mkdir cache_dir")
+  t.assert(fs.mkdir_all(home), "mkdir home")
+  t.assert(fs.write_file(path.join(cache_dir, "blob.o"), str.repeat("a", 4096)), "write blob.o")
+  t.assert(fs.write_file(path.join(home, "steam-123.log"), str.repeat("b", 1024)), "write steam log")
+
+  items = cl.collect_targets(proj, home, false, false, false, false, false, false)
+  found_cache = false
+  found_log = false
+  log_path = path.join(home, "steam-123.log")
+  i: Usize = 0
+  while i < items.len
+    it = items[i]
+    if it.path == cache_dir and it.category == "zig-cache" and it.bytes == 4096
+      found_cache = true
+    end
+    if it.path == log_path and it.category == "diag-logs" and it.bytes == 1024
+      found_log = true
+    end
+    i += 1
+  end
+  t.assert(found_cache, "expected zig-cache entry")
+  t.assert(found_log, "expected diag-logs entry")
+end
+
+def test_parse_args_and_human_bytes() -> Void
+  t.assert_eq_str(cl.human_bytes(512), "512 B", "512 B")
+  t.assert_eq_str(cl.human_bytes(2048), "2.0 KiB", "2.0 KiB")
+  t.assert_eq_str(cl.human_bytes(3 * 1024 * 1024), "3.0 MiB", "3.0 MiB")
+  t.assert_eq_str(cl.human_bytes(2 * 1024 * 1024 * 1024), "2.00 GiB", "2.00 GiB")
+
+  match cl.parse_args(["--apply", "--projects-dir", "/tmp/proj", "--all-safe"], "/default")
+  when .err(e)
+    t.assert(false, "parse_args failed: #{e}")
+  when .ok(opts)
+    t.assert(opts.apply, "opts.apply")
+    t.assert_eq_str(opts.projects_dir, "/tmp/proj", "opts.projects_dir")
+    t.assert(opts.all_safe, "opts.all_safe")
+  end
+
+  match cl.parse_args(["-projects-dir=/tmp/eq"], "/default")
+  when .err(e)
+    t.assert(false, "parse_args eq failed: #{e}")
+  when .ok(opts_eq)
+    t.assert_eq_str(opts_eq.projects_dir, "/tmp/eq", "opts_eq.projects_dir")
+  end
+end
+
+def test_collect_targets_optional_flags_and_sort() -> Void
+  tmp_opt = posix.make_temp_dir("pisco_clean_h_opts_")
+  t.assert(tmp_opt != nil, "make_temp_dir opts")
+  if tmp_opt == nil
+    return
+  end
+  tmp = tmp_opt
+  defer fs.remove_all(tmp)
+
+  proj = path.join(tmp, "Projects")
+  home = path.join(tmp, "home")
+  zig_out = path.join(path.join(proj, "vodka"), "zig-out")
+  v_cache = path.join(path.join(home, ".cache"), "v")
+  steam_logs = path.join(path.join(path.join(path.join(home, ".local"), "share"), "Steam"), "logs")
+  t.assert(fs.mkdir_all(zig_out), "mkdir zig_out")
+  t.assert(fs.mkdir_all(v_cache), "mkdir v_cache")
+  t.assert(fs.mkdir_all(steam_logs), "mkdir steam_logs")
+
+  t.assert(fs.write_file(path.join(zig_out, "lib.so"), str.repeat("x", 2048)), "write lib.so")
+  t.assert(fs.write_file(path.join(v_cache, "v.o"), str.repeat("y", 512)), "write v.o")
+  big_log = path.join(steam_logs, "console_log.txt")
+  t.assert(fs.write_file(big_log, str.repeat("z", 10485770)), "write big_log")
+
+  all_items = cl.collect_targets(proj, home, true, false, false, true, true, false)
+  items = Array[CleanItem].new()
+  i: Usize = 0
+  while i < all_items.len
+    if all_items[i].category != "tmp"
+      items.push(all_items[i])
+    end
+    i += 1
+  end
+  t.assert_eq_i64(items.len.to_i64, 3, "3 non-tmp items")
+  t.assert_eq_str(items[0].category, "steam-logs", "sorted 0 steam-logs")
+  t.assert(items[0].truncate, "sorted 0 truncate")
+  t.assert_eq_str(items[1].category, "build-out", "sorted 1 build-out")
+  t.assert(!items[1].truncate, "sorted 1 not truncate")
+  t.assert_eq_str(items[2].category, "v-cache", "sorted 2 v-cache")
+  t.assert(!items[2].truncate, "sorted 2 not truncate")
+
+  t.assert(cl.truncate_file(big_log, 0), "truncate_file")
+  st = posix.stat_path(big_log)
+  t.assert(st != nil, "stat big_log")
+  if st != nil
+    t.assert_eq_i64(st.size, 0, "truncated size == 0")
+  end
+end

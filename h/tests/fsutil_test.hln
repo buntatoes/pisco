@@ -1,0 +1,120 @@
+# SPDX-License-Identifier: Apache-2.0
+# Copyright (c) 2026 buntatoes
+
+import "std/test" as t
+import "std/binary" as binary
+import "std/fs" as fs
+import "std/path" as path
+import "internal/fsutil" as fsutil
+import "internal/pe" as pe
+import "internal/posix" as posix
+import "internal/steampipe" as steampipe
+
+def test_steampipe_process_and_restore_roundtrip() -> Void
+  tmp_opt = posix.make_temp_dir("pisco-fsutil-test-")
+  t.assert(tmp_opt != nil, "create temp dir")
+  if tmp_opt == nil
+    return
+  end
+  base = tmp_opt
+  defer fs.remove_all(base)
+
+  empty_sub = path.join(base, "empty_sub")
+  files_dir = path.join(base, "files")
+  ro_file = path.join(files_dir, "readonly.dll")
+  _ = fs.mkdir_all(empty_sub)
+  _ = fs.mkdir_all(files_dir)
+  t.assert(fs.write_file(ro_file, "hello"), "write ro_file")
+  t.assert(fs.chmod(ro_file, 292), "chmod 0444")
+
+  manifest = path.join(base, steampipe.default_steampipe_manifest)
+  t.assert(steampipe.steampipe_process(base, manifest), "steampipe_process")
+  _ = fs.remove_all(empty_sub)
+  _ = fs.chmod(ro_file, 420)
+
+  t.assert(steampipe.steampipe_restore(base, manifest), "steampipe_restore")
+  t.assert(fsutil.is_dir(empty_sub), "empty_sub restored")
+  st = posix.lstat_path(ro_file)
+  t.assert(st != nil, "lstat ro_file")
+  if st != nil
+    t.assert_eq_i64((st.perm() & 0x80).to_i64, 0, "write bit stripped")
+  end
+end
+
+def test_parse_pe_srv_info_and_fnmatch() -> Void
+  buf = StaticArray[U8, 512].zero()
+  sl = buf.as_slice
+  binary.put_u16_le(sl, 0, pe.image_dos_signature)
+  binary.put_u32_le(sl, 0x3c, 0x80)
+  binary.put_u32_le(sl, 0x80, pe.image_nt_signature)
+  binary.put_u32_le(sl, 0x88, 0x65432100)
+  opt: Usize = 152
+  binary.put_u16_le(sl, opt, pe.image_nt_optional_hdr64_magic)
+  binary.put_u32_le(sl, opt + 56, 0x12000)
+  binary.put_u32_le(sl, opt + 108, 16)
+
+  t.assert_eq_i64(pe.parse_dll_bitness(sl).to_i64, 64, "64-bit PE")
+  info = pe.parse_pe_srv_info(sl)
+  t.assert(info != nil, "parse_pe_srv_info ok")
+  if info != nil
+    t.assert_eq_u64(info.timestamp.to_u64, 0x65432100, "PE timestamp")
+    t.assert_eq_u64(info.size_of_image.to_u64, 0x12000, "PE SizeOfImage")
+    t.assert(!info.is_managed, "unmanaged PE")
+  end
+
+  com_off = opt + 112 + pe.image_dir_entry_com_descriptor * 8
+  binary.put_u32_le(sl, com_off + 4, 72)
+  info2 = pe.parse_pe_srv_info(sl)
+  t.assert(info2 != nil, "parse managed PE")
+  if info2 != nil
+    t.assert(info2.is_managed, "managed PE detected")
+  end
+
+  t.assert(fsutil.fnmatch("D3DCompiler_47.dll", "d3dcompiler_*.dll"), "fnmatch match")
+  t.assert(!fsutil.fnmatch("kernel32.dll", "d3dcompiler_*.dll"), "fnmatch non-match")
+end
+
+def write_pe_stub(p: String, tag: String) -> Bool
+  buf = StaticArray[U8, 128].zero()
+  buf[0] = 'M'
+  buf[1] = 'Z'
+  i: Usize = 0
+  while i < tag.len and 0x40 + i < 128
+    buf[0x40 + i] = tag[i]
+    i += 1
+  end
+  fs.write_bytes(p, buf.as_slice)
+end
+
+def test_builtin_dll_classification() -> Void
+  tmp_opt = posix.make_temp_dir("pisco-pe-test-")
+  t.assert(tmp_opt != nil, "create temp dir")
+  if tmp_opt == nil
+    return
+  end
+  tmp = tmp_opt
+  defer fs.remove_all(tmp)
+
+  wine_pe = path.join(tmp, "ntdll_wine.dll")
+  t.assert(write_pe_stub(wine_pe, "Wine builtin DLL"), "write wine PE")
+  t.assert(!pe.is_vodka_builtin_dll(wine_pe), "Wine PE not Vodka builtin")
+  t.assert(pe.is_foreign_runtime_builtin_dll(wine_pe), "Wine PE is foreign builtin")
+  t.assert(pe.is_replaceable_builtin_dll(wine_pe), "Wine PE is replaceable")
+
+  wine_sym = path.join(tmp, "kernel32_wine.dll")
+  t.assert(fs.symlink("/nonexistent/files/lib/wine/x86_64-windows/kernel32.dll", wine_sym), "symlink wine")
+  t.assert(pe.is_foreign_runtime_builtin_dll(wine_sym), "Wine symlink foreign")
+  t.assert(pe.is_replaceable_builtin_dll(wine_sym), "Wine symlink replaceable")
+
+  vodka_sym = path.join(tmp, "ntdll_vodka.dll")
+  t.assert(fs.symlink("/opt/pisco/files/lib/vodka/x86_64-windows/ntdll.dll", vodka_sym), "symlink vodka")
+  t.assert(pe.is_vodka_builtin_dll(vodka_sym), "Vodka symlink builtin")
+  t.assert(!pe.is_foreign_runtime_builtin_dll(vodka_sym), "Vodka symlink not foreign")
+  t.assert(pe.is_replaceable_builtin_dll(vodka_sym), "Vodka symlink replaceable")
+
+  native_pe = path.join(tmp, "vcruntime140.dll")
+  t.assert(write_pe_stub(native_pe, "This program cannot be run in DOS mode."), "write native PE")
+  t.assert(!pe.is_vodka_builtin_dll(native_pe), "native PE not Vodka")
+  t.assert(!pe.is_foreign_runtime_builtin_dll(native_pe), "native PE not foreign")
+  t.assert(!pe.is_replaceable_builtin_dll(native_pe), "native PE not replaceable")
+end

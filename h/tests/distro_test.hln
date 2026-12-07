@@ -1,0 +1,60 @@
+# SPDX-License-Identifier: Apache-2.0
+# Copyright (c) 2026 buntatoes
+
+import "std/test" as t
+import "std/fs" as fs
+import "std/map" as map
+import "std/path" as path
+import "internal/distro" as distro
+import "internal/posix" as posix
+
+def test_parse_os_release_families() -> Void
+  manjaro = distro.parse_os_release("NAME=\"Manjaro Linux\"\nPRETTY_NAME=\"Manjaro Linux\"\nID=manjaro\nID_LIKE=arch\n", false)
+  t.assert(manjaro.family == Family.arch, "manjaro family arch")
+  t.assert_eq_str(manjaro.id(), "manjaro", "manjaro id")
+  t.assert_eq_str(manjaro.pretty_name(), "Manjaro Linux", "manjaro pretty")
+  t.assert(!manjaro.is_stateless, "manjaro not stateless")
+  t.assert_eq_str(manjaro.lib64_dirs()[0], "/usr/lib", "arch lib64")
+  t.assert_eq_str(manjaro.lib32_dirs()[0], "/usr/lib32", "arch lib32")
+
+  pop = distro.parse_os_release("NAME=\"Pop!_OS\"\nPRETTY_NAME=\"Pop!_OS 24.04 LTS\"\nID=pop\nID_LIKE=\"ubuntu debian\"\n", false)
+  t.assert(pop.family == Family.debian, "pop family debian")
+  t.assert_eq_str(pop.lib64_dirs()[0], "/usr/lib/x86_64-linux-gnu", "debian lib64")
+
+  fedora = distro.parse_os_release("ID=fedora\nPRETTY_NAME=\"Fedora Linux 42\"\n", false)
+  t.assert(fedora.family == Family.fedora, "fedora family")
+  t.assert_eq_str(fedora.lib64_dirs()[0], "/usr/lib64", "fedora lib64")
+
+  suse = distro.parse_os_release("ID=\"opensuse-tumbleweed\"\nID_LIKE=\"opensuse suse\"\nPRETTY_NAME=\"openSUSE Tumbleweed\"\n", false)
+  t.assert(suse.family == Family.opensuse, "opensuse family")
+
+  solus = distro.parse_os_release("ID=solus\nPRETTY_NAME=\"Solus\"\n", true)
+  t.assert(solus.family == Family.solus, "solus family")
+  t.assert(solus.is_stateless, "solus stateless")
+  t.assert_eq_str(solus.vulkan_icd_dirs()[0], "/usr/share/defaults/etc/vulkan/icd.d", "solus icd")
+end
+
+def test_solus_lsi_detection() -> Void
+  tmp_opt = posix.make_temp_dir("pisco-distro-test-")
+  t.assert(tmp_opt != nil, "create temp dir")
+  if tmp_opt == nil
+    return
+  end
+  tmp = tmp_opt
+  defer fs.remove_all(tmp)
+
+  marker = path.join(tmp, "lsi-steam")
+  t.assert(fs.write_file(marker, "stub"), "write marker")
+  _ = fs.chmod(marker, 493)
+
+  empty_env = StrMap.new()
+  solus = distro.parse_os_release("ID=solus\n", true)
+  t.assert(distro.is_solus_lsi_active(empty_env, solus, [marker]), "Solus LSI marker detected")
+
+  arch = distro.parse_os_release("ID=arch\n", false)
+  t.assert(!distro.is_solus_lsi_active(empty_env, arch, [marker]), "no LSI on non-Solus")
+
+  force_env = StrMap.new()
+  force_env.set("LSI_FORCE_NATIVE", "1")
+  t.assert(distro.is_solus_lsi_active(force_env, arch, Array[String].new()), "LSI_FORCE_NATIVE activates LSI")
+end

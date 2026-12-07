@@ -1,0 +1,17 @@
+# SPDX-License-Identifier: Apache-2.0
+# Copyright (c) 2026 buntatoes
+
+import "std/env" as env
+import "cmd/pisco_clean/clean_lib" as cl
+
+def main() -> I32
+  argv = env.args()
+  cli = Array[String].new()
+  i: Usize = 1
+  while i < argv.len
+    cli.push(argv[i])
+    i += 1
+  end
+  home = env.home_dir() ?? env.get_or("HOME", "/tmp")
+  cl.run_clean(cli, home)
+end
