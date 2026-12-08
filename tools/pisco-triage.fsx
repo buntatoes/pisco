@@ -1,5 +1,5 @@
 #!/usr/bin/env -S dotnet fsi
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: BSD-3-Clause
 // Copyright (c) 2026 buntatoes
 //
 // Dev-only crash and regression triage analyzer for PISCO_LOG / VODKA / BITTERS_TRACE logs.
