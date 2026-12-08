@@ -1,20 +1,21 @@
 Pisco
 Copyright (c) 2026 buntatoes
 
-Original Pisco Go and Zig components (including inlined Campari, Cask, and Decant),
+Original Pisco H and Zig components (including inlined Campari, Cask, and Decant),
 the Vodka standalone runtime (including inlined Ouzo and Pumpkin), the Bitters
 graphics layer (including inlined Soju and Schnapps), the Tonic speech engine,
-the Coupe SIMD math library, the Potato XR loader and bridge, and the Tumbler
-AV1 decoder are licensed under the Apache License, Version 2.0. The full text
-of the Apache License, Version 2.0 is distributed alongside this file in
-LICENSE.APACHE-2.0 and is also available at:
+and the Coupe SIMD math library are licensed under the BSD 3-Clause License. The
+full text of the BSD 3-Clause License is distributed alongside this file in
+LICENSE.BSD-3-Clause.
 
-    http://www.apache.org/licenses/LICENSE-2.0
+Potato (the XR loader and bridge) and Tumbler (the AV1 decoder) remain licensed
+under the Apache License, Version 2.0 (full text in LICENSE.APACHE-2.0 and at
+http://www.apache.org/licenses/LICENSE-2.0).
 
 The Pisco, Vodka, Bitters, Tonic, Coupe, Potato, and Tumbler names, wordmarks,
-and logos are Copyright (c) 2026 buntatoes. All rights reserved. The Apache
-License 2.0 does not grant permission to use them except as required for
-reasonable and customary attribution.
+and logos are Copyright (c) 2026 buntatoes. All rights reserved. Neither the
+BSD 3-Clause License nor the Apache License 2.0 grants permission to use them
+except as required for reasonable and customary attribution.
 
 Browse the Pisco source code for more information:
 
@@ -59,8 +60,8 @@ Browse upstream Proton at
 
 ---- ---- ---- ----
 
-This software contains Vodka licensed under the Apache License, Version 2.0
-(full license text in LICENSE.APACHE-2.0). Vodka is
+This software contains Vodka licensed under the BSD 3-Clause License
+(full license text in LICENSE.BSD-3-Clause). Vodka is
 
     Copyright (c) 2026 buntatoes
 
@@ -70,8 +71,8 @@ Visit Vodka at
 
 ---- ---- ---- ----
 
-This software contains Bitters licensed under the Apache License, Version 2.0
-(full license text in LICENSE.APACHE-2.0). Bitters is
+This software contains Bitters licensed under the BSD 3-Clause License
+(full license text in LICENSE.BSD-3-Clause). Bitters is
 
     Copyright (c) 2026 buntatoes
 
@@ -81,8 +82,8 @@ Visit Bitters at
 
 ---- ---- ---- ----
 
-This software contains Tonic licensed under the Apache License, Version 2.0
-(full license text in LICENSE.APACHE-2.0). Tonic is
+This software contains Tonic licensed under the BSD 3-Clause License
+(full license text in LICENSE.BSD-3-Clause). Tonic is
 
     Copyright (c) 2026 buntatoes
 
@@ -92,8 +93,8 @@ Visit Tonic at
 
 ---- ---- ---- ----
 
-This software contains Coupe licensed under the Apache License, Version 2.0
-(full license text in LICENSE.APACHE-2.0). Coupe is
+This software contains Coupe licensed under the BSD 3-Clause License
+(full license text in LICENSE.BSD-3-Clause). Coupe is
 
     Copyright (c) 2026 buntatoes
 

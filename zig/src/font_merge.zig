@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: BSD-3-Clause
 // Copyright (c) 2026 buntatoes
 //
 // Pure-Zig TrueType (SFNT) font subsetter, multi-font merger, and name-table renamer.

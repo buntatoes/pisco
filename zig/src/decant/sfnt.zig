@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: BSD-3-Clause
 // Copyright (c) 2026 buntatoes
 //
 // Decant (Inlined in Pisco): Pure-Zig OpenType / TrueType SFNT table directory parser,

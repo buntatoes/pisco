@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: Apache-2.0
+# SPDX-License-Identifier: BSD-3-Clause
 # Copyright (c) 2026 buntatoes
 #
 # Parses Proton user_settings.py (Python dict syntax) or user_settings.json without a Python interpreter.

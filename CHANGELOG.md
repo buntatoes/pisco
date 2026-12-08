@@ -18,6 +18,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - Rewrote `pisco`, `pisco-regress`, and `pisco-clean` to native H (`.hln`), deleting `go/` and `v/` and removing both Go and V toolchain dependencies.
 - Integrated the native H rewrites of Tonic and Coupe, along with H modules in Vodka and Bitters, into the Pisco build and regression pipeline.
 - Streamlined repository documentation and established a static `README.md`.
+- Relicensed original Pisco code (`h/`, `zig/`, `tools/`) from `Apache-2.0` to `BSD-3-Clause` (`LICENSE.BSD-3-Clause`), retaining `BSD-3-Clause` (`LICENSE.proton`) for upstream Proton build scripts and `Apache-2.0` (`LICENSE.APACHE-2.0`) for Potato and Tumbler.
 
 ### Fixed
 - Ongoing runtime and graphics compatibility improvements for Deep Rock Galactic, Phasmophobia, and DARK SOULS III.
