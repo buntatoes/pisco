@@ -17,7 +17,7 @@
 | **[Tonic](https://github.com/buntatoes/tonic)** | D (`-betterC`) | `espeak-ng`, `onnxruntime` | Klatt formant TTS, MFCC/DTW ASR, `sapi.dll`, `game_fixes.d` |
 | **[Coupe](https://github.com/buntatoes/coupe)** | V | `graphene` | 2D/3D/4D math & geometry library (`libgraphene-1.0` C-ABI drop-in) |
 | **[Potato](https://github.com/buntatoes/potato)** | Zig | `OpenXR-SDK`, `wineopenxr` | OpenXR 1.1 loader (`libopenxr_loader.so`) & Windows<->Linux XR bridge |
-| **[Tumbler](https://github.com/buntatoes/tumbler)** | Zig | `dav1d` | AV1 decoder (`libdav1d` v7 C-ABI drop-in, `BlueOak-1.0.0` + `PATENTS.AV1`) |
+| **[Tumbler](https://github.com/buntatoes/tumbler)** | Zig | `dav1d` | AV1 decoder (`libdav1d` v7 C-ABI drop-in, `BSD-3-Clause` + `PATENTS.AV1`) |
 
 ## Control Plane & Kept Externals
 

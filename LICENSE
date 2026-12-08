@@ -1,5 +1,4 @@
-Copyright (c) 2026, buntatoes (Pisco H and Zig components including inlined Campari/Cask/Decant, Vodka runtime, Bitters graphics layer, Tonic speech engine, and Coupe SIMD math library — BSD 3-Clause License, see LICENSE.BSD-3-Clause)
-Copyright (c) 2026, buntatoes (Potato XR loader and bridge, and Tumbler AV1 decoder — Blue Oak Model License 1.0.0, see LICENSE.BLUE-OAK-1.0.0)
+Copyright (c) 2026, buntatoes (Pisco H and Zig components including inlined Campari/Cask/Decant, Vodka runtime, Bitters graphics layer, Tonic speech engine, Coupe SIMD math library, Potato XR loader and bridge, and Tumbler AV1 decoder — BSD 3-Clause License, see LICENSE.BSD-3-Clause)
 Copyright (c) 2026, buntatoes (Pisco, Vodka, Bitters, Tonic, Coupe, Potato, and Tumbler names, wordmarks, and logos — All rights reserved)
 Copyright (c) 2018-2022, Valve Corporation (Upstream Proton components — BSD 3-Clause License, see LICENSE.proton)
 All rights reserved.
@@ -12,19 +11,17 @@ Refer to LICENSE.BSD-3-Clause for Pisco's original H and Zig components
 (Vodka/ submodule, see Vodka/LICENSE), Bitters' standalone Direct3D/DXGI
 to Vulkan layer (bitters/ submodule, see bitters/LICENSE), Tonic's
 standalone SAPI 5 speech engine (tonic/ submodule, see tonic/LICENSE),
-and Coupe's standalone SIMD math library (coupe/ submodule, see coupe/LICENSE).
-
-Refer to LICENSE.BLUE-OAK-1.0.0 for Potato's standalone XR loader and bridge
-(potato/ submodule, see potato/LICENSE) and Tumbler's standalone AV1 decoder
-(tumbler/ submodule, see tumbler/LICENSE and tumbler/PATENTS.AV1).
+Coupe's standalone SIMD math library (coupe/ submodule, see coupe/LICENSE),
+Potato's standalone XR loader and bridge (potato/ submodule, see
+potato/LICENSE), and Tumbler's standalone AV1 decoder (tumbler/ submodule,
+see tumbler/LICENSE and tumbler/PATENTS.AV1).
 
 Refer to LICENSE.proton for the upstream top-level Proton components.
 
 The Pisco, Vodka, Bitters, Tonic, Coupe, Potato, and Tumbler names,
 wordmarks, and logos are Copyright (c) 2026 buntatoes, All rights
-reserved; neither the BSD 3-Clause License nor the Blue Oak Model License
-1.0.0 grants permission to use them except as required for reasonable and
-customary attribution.
+reserved; the BSD 3-Clause License does not grant permission to use them
+except as required for reasonable and customary attribution.
 
 Pisco uses a variety of other third-party software and submodules, each of
 which is governed by its own license.  Those licenses are contained in a

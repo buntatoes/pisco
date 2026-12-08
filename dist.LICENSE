@@ -4,18 +4,14 @@ Copyright (c) 2026 buntatoes
 Original Pisco H and Zig components (including inlined Campari, Cask, and Decant),
 the Vodka standalone runtime (including inlined Ouzo and Pumpkin), the Bitters
 graphics layer (including inlined Soju and Schnapps), the Tonic speech engine,
-and the Coupe SIMD math library are licensed under the BSD 3-Clause License. The
-full text of the BSD 3-Clause License is distributed alongside this file in
-LICENSE.BSD-3-Clause.
-
-Potato (the XR loader and bridge) and Tumbler (the AV1 decoder) are licensed
-under the Blue Oak Model License 1.0.0 (full text in LICENSE.BLUE-OAK-1.0.0
-and at https://blueoakcouncil.org/license/1.0.0).
+the Coupe SIMD math library, the Potato XR loader and bridge, and the Tumbler
+AV1 decoder are licensed under the BSD 3-Clause License. The full text of the
+BSD 3-Clause License is distributed alongside this file in LICENSE.BSD-3-Clause.
 
 The Pisco, Vodka, Bitters, Tonic, Coupe, Potato, and Tumbler names, wordmarks,
-and logos are Copyright (c) 2026 buntatoes. All rights reserved. Neither the
-BSD 3-Clause License nor the Blue Oak Model License 1.0.0 grants permission to
-use them except as required for reasonable and customary attribution.
+and logos are Copyright (c) 2026 buntatoes. All rights reserved. The BSD
+3-Clause License does not grant permission to use them except as required for
+reasonable and customary attribution.
 
 Browse the Pisco source code for more information:
 
@@ -104,8 +100,8 @@ Visit Coupe at
 
 ---- ---- ---- ----
 
-This software contains Potato licensed under the Blue Oak Model License 1.0.0
-(full license text in LICENSE.BLUE-OAK-1.0.0). Potato is
+This software contains Potato licensed under the BSD 3-Clause License
+(full license text in LICENSE.BSD-3-Clause). Potato is
 
     Copyright (c) 2026 buntatoes
 
@@ -115,8 +111,8 @@ Visit Potato at
 
 ---- ---- ---- ----
 
-This software contains Tumbler licensed under the Blue Oak Model License 1.0.0
-(full license text in LICENSE.BLUE-OAK-1.0.0). Tumbler is
+This software contains Tumbler licensed under the BSD 3-Clause License
+(full license text in LICENSE.BSD-3-Clause). Tumbler is
 
     Copyright (c) 2026 buntatoes
 
