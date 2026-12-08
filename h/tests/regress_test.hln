@@ -256,3 +256,49 @@ def test_scan_profile_dir_d_and_h_languages() -> Void
     t.fail("scan_profile_dir(.hln) failed")
   end
 end
+
+def test_x11_display_guard_and_stale_lock_handling() -> Void
+  t.assert_eq_i64(reg.parse_x11_display_num(":0") ?? -1, 0, "parse :0")
+  t.assert_eq_i64(reg.parse_x11_display_num(":0.0") ?? -1, 0, "parse :0.0")
+  t.assert_eq_i64(reg.parse_x11_display_num(":12") ?? -1, 12, "parse :12")
+  t.assert(reg.parse_x11_display_num("") == nil, "empty display nil")
+  t.assert(reg.parse_x11_display_num("localhost:0") == nil, "remote display nil")
+
+  lock_s = reg.format_x11_lock_pid(posix.current_pid())
+  t.assert_eq_i64(lock_s.len.to_i64, 11, "x11 lock length is 11 bytes")
+  parsed_pid = reg.parse_x11_lock_pid(lock_s)
+  t.assert(parsed_pid != nil and parsed_pid == posix.current_pid(), "roundtrip lock pid")
+
+  tmp_opt = posix.make_temp_dir("pisco-x11-guard-test-")
+  t.assert(tmp_opt != nil, "create temp dir")
+  if tmp_opt == nil
+    return
+  end
+  tmp = tmp_opt
+  defer fs.remove_all(tmp)
+
+  x11_dir = path.join(tmp, "X11-unix")
+  _ = fs.mkdir_all(x11_dir)
+  # Simulate Hyprland X0_ without lock, X1 with stale dead-PID lock, X2 with live-PID lock
+  t.assert(fs.write_file(path.join(x11_dir, "X0_"), ""), "create X0_")
+  t.assert(fs.write_file(path.join(x11_dir, "X1"), ""), "create X1")
+  t.assert(fs.write_file(path.join(tmp, ".X1-lock"), reg.format_x11_lock_pid(99999999)), "create stale X1 lock")
+  t.assert(fs.write_file(path.join(x11_dir, "X2"), ""), "create X2")
+  t.assert(fs.write_file(path.join(tmp, ".X2-lock"), reg.format_x11_lock_pid(posix.current_pid())), "create live X2 lock")
+
+  guard = reg.guard_host_x11_displays(x11_dir, tmp, ":0", posix.current_pid())
+  t.assert(reg.display_is_guarded(guard.guarded_displays, ":0"), ":0 is guarded")
+  t.assert(reg.display_is_guarded(guard.guarded_displays, ":1"), ":1 is guarded")
+  t.assert(reg.display_is_guarded(guard.guarded_displays, ":2"), ":2 is guarded")
+  t.assert(!reg.display_is_guarded(guard.guarded_displays, ":3"), ":3 is free")
+
+  t.assert(fs.exists(path.join(tmp, ".X0-lock")), "created temp .X0-lock")
+  x1_body = posix.read_proc_text(path.join(tmp, ".X1-lock")) ?? ""
+  x1_pid = reg.parse_x11_lock_pid(x1_body)
+  t.assert(x1_pid != nil and x1_pid == posix.current_pid(), "replaced stale .X1-lock with live pid")
+
+  guard.release()
+  t.assert(!fs.exists(path.join(tmp, ".X0-lock")), "released temp .X0-lock")
+  t.assert(!fs.exists(path.join(tmp, ".X1-lock")), "released temp .X1-lock")
+  t.assert(fs.exists(path.join(tmp, ".X2-lock")), "preserved pre-existing live .X2-lock")
+end

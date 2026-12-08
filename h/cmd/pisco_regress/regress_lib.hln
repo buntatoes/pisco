@@ -1357,6 +1357,124 @@ def parse_xwayland_display(line: String) -> String
   ":" + line.slice(start, i).to_string
 end
 
+def parse_x11_display_num(disp: String) -> I64?
+  t = str.trim(disp)
+  if !str.starts_with(t, ":")
+    return nil
+  end
+  i: Usize = 1
+  while i < t.len and is_digit(t[i])
+    i += 1
+  end
+  if i == 1
+    return nil
+  end
+  if i < t.len and t[i] != '.'
+    return nil
+  end
+  str.parse_i64(t.slice(1, i).to_string)
+end
+
+def format_x11_lock_pid(pid: I32) -> String
+  s = "#{pid}"
+  if s.len < 10
+    s = str.repeat(" ", (10 - s.len).to_i64) + s
+  end
+  s + "\n"
+end
+
+def parse_x11_lock_pid(content: String) -> I32?
+  t = str.trim(content)
+  if t.len == 0
+    return nil
+  end
+  v = str.parse_i64(t)
+  if v == nil or v <= 0
+    return nil
+  end
+  v.to_i32
+end
+
+struct X11Guard
+  created_locks: Array[String]
+  guarded_displays: Array[I64]
+
+  def release() -> Void
+    i: Usize = 0
+    while i < @created_locks.len
+      _ = fs.remove(@created_locks[i])
+      i += 1
+    end
+  end
+end
+
+def i64_array_contains(arr: Array[I64], val: I64) -> Bool
+  i: Usize = 0
+  while i < arr.len
+    if arr[i] == val
+      return true
+    end
+    i += 1
+  end
+  false
+end
+
+def guard_host_x11_displays(x11_dir: String, lock_dir: String, host_display: String, guard_pid: I32) -> X11Guard
+  created = Array[String].new()
+  guarded = Array[I64].new()
+  host_num = parse_x11_display_num(host_display)
+  if host_num != nil and host_num >= 0
+    guarded.push(host_num)
+  end
+
+  n: I64 = 0
+  while n < 16
+    sock = path.join(x11_dir, "X#{n}")
+    sock_alt = path.join(x11_dir, "X#{n}_")
+    if fsutil.file_exists(sock, false) or fsutil.file_exists(sock_alt, false)
+      if !i64_array_contains(guarded, n)
+        guarded.push(n)
+      end
+    end
+    n += 1
+  end
+
+  lock_body = format_x11_lock_pid(guard_pid)
+  gi: Usize = 0
+  while gi < guarded.len
+    dnum = guarded[gi]
+    lock_path = path.join(lock_dir, ".X#{dnum}-lock")
+    if posix.create_excl_file(lock_path, lock_body, 292)
+      created.push(lock_path)
+    else
+      # If a stale lock from a dead process sits over an active host socket
+      # (such as Hyprland's -listenfd Xwayland), Weston would unlink it and
+      # steal the display. Replace a dead-PID lock with a temporary guard lock.
+      existing = posix.read_proc_text(lock_path)
+      if existing != nil
+        old_pid = parse_x11_lock_pid(existing)
+        if old_pid != nil and !posix.kill_pid(old_pid, 0)
+          _ = fs.remove(lock_path)
+          if posix.create_excl_file(lock_path, lock_body, 292)
+            created.push(lock_path)
+          end
+        end
+      end
+    end
+    gi += 1
+  end
+
+  X11Guard.new(created, guarded)
+end
+
+def display_is_guarded(guarded: Array[I64], xdisp: String) -> Bool
+  n = parse_x11_display_num(xdisp)
+  if n == nil
+    return false
+  end
+  i64_array_contains(guarded, n)
+end
+
 class HeadlessSession
   pid: I32
   read_fd: I32
@@ -1404,6 +1522,10 @@ class HeadlessSession
       if !exited
         _ = posix.kill_pid(0 - @pid, posix.sigkill)
         _ = posix.waitpid_blocking(@pid)
+        dn = parse_x11_display_num(@x11_display)
+        if dn != nil and dn > 0
+          _ = fs.remove("/tmp/.X#{dn}-lock")
+        end
       end
       @pid = -1
     end
@@ -1441,6 +1563,10 @@ def start_headless_weston() -> Result[HeadlessSession, String]
   end
 
   sock_name = "pisco-regress-#{process.pid()}"
+  host_display = env_map.get("DISPLAY") ?? ""
+  x11_guard = guard_host_x11_displays("/tmp/.X11-unix", "/tmp", host_display, posix.current_pid())
+  defer x11_guard.release()
+
   renderers = ["gl", "pixman"]
   last_err = "weston failed to start"
 
@@ -1473,7 +1599,7 @@ def start_headless_weston() -> Result[HeadlessSession, String]
       "--socket=" + sock_name,
       "--xwayland"
     ]
-    sp = posix.spawn_combined_pipe(weston_bin, argv, w_env, "", true)
+    sp = posix.spawn_combined_pipe_managed(weston_bin, argv, w_env, "", true, posix.sigterm)
     if sp == nil
       last_err = "failed to spawn weston (#{renderer})"
       ri += 1
@@ -1527,6 +1653,15 @@ def start_headless_weston() -> Result[HeadlessSession, String]
       started = true
     end
     if started
+      if xdisp.len > 0 and display_is_guarded(x11_guard.guarded_displays, xdisp)
+        _ = posix.kill_pid(0 - sp.pid, posix.sigterm)
+        _ = posix.waitpid_blocking(sp.pid)
+        posix.close_fd(sp.read_fd)
+        if own_dir
+          _ = fs.remove_all(xdg_dir)
+        end
+        return Result[HeadlessSession, String].err("weston claimed host X11 display #{xdisp}; refusing to hijack host session")
+      end
       return Result[HeadlessSession, String].ok(HeadlessSession.new(sp.pid, sp.read_fd, sock_name, xdisp, xdg_dir, own_dir, renderer))
     end
     if !early_exit
@@ -1575,7 +1710,7 @@ def run_live_game(g: GameSpec, pisco_dir: String, steam_client: String, timeout_
   env_arr = posix.env_map_to_array(env_map)
 
   t0 = posix.monotonic_sec()
-  sp = posix.spawn_combined_pipe(pisco_bin, [pisco_bin, "run", g.abs_exe], env_arr, path.dirname(g.abs_exe), true)
+  sp = posix.spawn_combined_pipe_managed(pisco_bin, [pisco_bin, "run", g.abs_exe], env_arr, path.dirname(g.abs_exe), true, posix.sigterm)
   if sp == nil
     return CheckResult.new("LIVE", label, false, false, 0.0, "start error: failed to spawn #{pisco_bin}")
   end

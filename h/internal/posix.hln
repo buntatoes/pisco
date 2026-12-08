@@ -34,6 +34,9 @@ extern "C" def c_fcntl(fd: I32, cmd: I32, arg: I32) -> I32 = "fcntl"
 extern "C" def c_poll(fds: Ptr[U8], nfds: U64, timeout_ms: I32) -> I32 = "poll"
 extern "C" def c_waitpid(pid: I32, status: Ptr[I32], options: I32) -> I32 = "waitpid"
 extern "C" def c_kill(pid: I32, sig: I32) -> I32 = "kill"
+extern "C" def c_getpid() -> I32 = "getpid"
+extern "C" def c_getppid() -> I32 = "getppid"
+extern "C" def c_prctl(option: I32, arg2: U64, arg3: U64, arg4: U64, arg5: U64) -> I32 = "prctl"
 extern "C" def c_exit_raw(code: I32) -> Void = "_exit"
 extern "C" def c_mkdtemp(tmpl: Ptr[U8]) -> Ptr[U8]? = "mkdtemp"
 
@@ -47,6 +50,7 @@ const o_rdonly: I32 = 0
 const o_wronly: I32 = 1
 const o_rdwr: I32 = 2
 const o_creat: I32 = 64
+const o_excl: I32 = 128
 const o_trunc: I32 = 512
 const o_append: I32 = 1024
 
@@ -56,8 +60,10 @@ const o_nonblock: I32 = 2048
 
 const pollin: U16 = 1
 const wnohang: I32 = 1
-const sigterm: I32 = 15
+const sigint: I32 = 2
 const sigkill: I32 = 9
+const sigterm: I32 = 15
+const pr_set_pdeathsig: I32 = 1
 
 const rlimit_nofile: I32 = 7
 const sc_nprocessors_onln: I32 = 84
@@ -328,6 +334,26 @@ def kill_pid(pid: I32, sig: I32) -> Bool
   c_kill(pid, sig) == 0
 end
 
+def current_pid() -> I32
+  c_getpid()
+end
+
+def create_excl_file(p: String, data: String, mode: I32) -> Bool
+  fd = c_open(p.cstr, o_wronly | o_creat | o_excl, mode)
+  if fd < 0
+    return false
+  end
+  ok = true
+  if data.len > 0
+    n = c_write(fd, data.cstr, data.len)
+    if n != data.len.to_i64
+      ok = false
+    end
+  end
+  _ = c_close(fd)
+  ok
+end
+
 def waitpid_blocking(pid: I32) -> I32?
   st: I32 = 0
   r = c_waitpid(pid, &st, 0)
@@ -368,9 +394,17 @@ def exec_child_raw(
   envp_arr: Array[String],
   cwd: String,
   set_pgid: Bool,
+  parent_pid: I32,
+  pdeathsig: I32,
   stdout_fd: I32,
   stderr_fd: I32
 ) -> Void
+  if pdeathsig > 0
+    _ = c_prctl(pr_set_pdeathsig, pdeathsig.to_u64, 0, 0, 0)
+    if parent_pid > 0 and c_getppid() != parent_pid
+      c_exit_raw(1)
+    end
+  end
   if set_pgid
     _ = c_setpgid(0, 0)
   end
@@ -418,7 +452,7 @@ def spawn_full(
     return -1
   end
   if pid == 0
-    exec_child_raw(prog, argv, envp_arr, cwd, set_pgid, stdout_fd, stderr_fd)
+    exec_child_raw(prog, argv, envp_arr, cwd, set_pgid, 0, 0, stdout_fd, stderr_fd)
   end
   pid
 end
@@ -428,12 +462,13 @@ struct SpawnCombinedResult
   read_fd: I32
 end
 
-def spawn_combined_pipe(
+def spawn_combined_pipe_managed(
   prog: String,
   argv: Array[String],
   envp_arr: Array[String],
   cwd: String,
-  set_pgid: Bool
+  set_pgid: Bool,
+  pdeathsig: I32
 ) -> SpawnCombinedResult?
   fds = StaticArray[I32, 2].zero()
   if c_pipe(fds.as_slice.ptr) != 0
@@ -441,6 +476,7 @@ def spawn_combined_pipe(
   end
   rfd = fds[0]
   wfd = fds[1]
+  parent_pid = c_getpid()
   pid = c_fork()
   if pid < 0
     _ = c_close(rfd)
@@ -449,10 +485,20 @@ def spawn_combined_pipe(
   end
   if pid == 0
     _ = c_close(rfd)
-    exec_child_raw(prog, argv, envp_arr, cwd, set_pgid, wfd, wfd)
+    exec_child_raw(prog, argv, envp_arr, cwd, set_pgid, parent_pid, pdeathsig, wfd, wfd)
   end
   _ = c_close(wfd)
   SpawnCombinedResult.new(pid, rfd)
+end
+
+def spawn_combined_pipe(
+  prog: String,
+  argv: Array[String],
+  envp_arr: Array[String],
+  cwd: String,
+  set_pgid: Bool
+) -> SpawnCombinedResult?
+  spawn_combined_pipe_managed(prog, argv, envp_arr, cwd, set_pgid, 0)
 end
 
 struct CapturedProc
@@ -499,7 +545,7 @@ def run_capture_stdout(prog: String, argv: Array[String], envp_arr: Array[String
   end
   if pid == 0
     _ = c_close(rfd)
-    exec_child_raw(prog, argv, envp_arr, cwd, false, wfd, stderr_fd)
+    exec_child_raw(prog, argv, envp_arr, cwd, false, 0, 0, wfd, stderr_fd)
   end
   _ = c_close(wfd)
   out = Array[U8].new()
