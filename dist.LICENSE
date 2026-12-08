@@ -8,14 +8,14 @@ and the Coupe SIMD math library are licensed under the BSD 3-Clause License. The
 full text of the BSD 3-Clause License is distributed alongside this file in
 LICENSE.BSD-3-Clause.
 
-Potato (the XR loader and bridge) and Tumbler (the AV1 decoder) remain licensed
-under the Apache License, Version 2.0 (full text in LICENSE.APACHE-2.0 and at
-http://www.apache.org/licenses/LICENSE-2.0).
+Potato (the XR loader and bridge) and Tumbler (the AV1 decoder) are licensed
+under the Blue Oak Model License 1.0.0 (full text in LICENSE.BLUE-OAK-1.0.0
+and at https://blueoakcouncil.org/license/1.0.0).
 
 The Pisco, Vodka, Bitters, Tonic, Coupe, Potato, and Tumbler names, wordmarks,
 and logos are Copyright (c) 2026 buntatoes. All rights reserved. Neither the
-BSD 3-Clause License nor the Apache License 2.0 grants permission to use them
-except as required for reasonable and customary attribution.
+BSD 3-Clause License nor the Blue Oak Model License 1.0.0 grants permission to
+use them except as required for reasonable and customary attribution.
 
 Browse the Pisco source code for more information:
 
@@ -104,8 +104,8 @@ Visit Coupe at
 
 ---- ---- ---- ----
 
-This software contains Potato licensed under the Apache License, Version 2.0
-(full license text in LICENSE.APACHE-2.0). Potato is
+This software contains Potato licensed under the Blue Oak Model License 1.0.0
+(full license text in LICENSE.BLUE-OAK-1.0.0). Potato is
 
     Copyright (c) 2026 buntatoes
 
@@ -115,8 +115,8 @@ Visit Potato at
 
 ---- ---- ---- ----
 
-This software contains Tumbler licensed under the Apache License, Version 2.0
-(full license text in LICENSE.APACHE-2.0). Tumbler is
+This software contains Tumbler licensed under the Blue Oak Model License 1.0.0
+(full license text in LICENSE.BLUE-OAK-1.0.0). Tumbler is
 
     Copyright (c) 2026 buntatoes
 
