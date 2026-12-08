@@ -1,0 +1,663 @@
+# SPDX-License-Identifier: Apache-2.0
+# Copyright (c) 2026 buntatoes
+#
+# PCI sysfs GPU detection, kernel driver & ReBAR aperture inspection, hybrid
+# multi-GPU PRIME topology detection, and per-vendor Wayland / Vulkan
+# environment defaults for Pisco.
+
+import "std/result"
+import "std/fs" as fs
+import "std/map" as map
+import "std/path" as path
+import "std/str" as str
+import "internal/posix" as posix
+
+const default_pci_sysfs_dir: String = "/sys/bus/pci/devices"
+
+const pci_vendor_amd: U32 = 0x1002
+const pci_vendor_nvidia: U32 = 0x10DE
+const pci_vendor_intel: U32 = 0x8086
+
+const nvidia_gp100_min_device_id: U32 = 0x15F0
+const nvidia_gp100_max_device_id: U32 = 0x15FF
+const nvidia_pascal_min_device_id: U32 = 0x1B00
+const nvidia_rtx2000_min_device_id: U32 = 0x1E00
+const nvidia_rtx3000_min_device_id: U32 = 0x2200
+const amd_rdna2_min_device_id: U32 = 0x73A0
+
+const pci_class_display_base: U32 = 0x03
+const pci_subclass_3d_controller: U32 = 0x02
+
+const rebar_min_bytes: U64 = 536870912
+
+const io_resource_mem: U64 = 0x00000200
+const io_resource_prefetch: U64 = 0x00002000
+
+enum Vendor
+  other
+  amd
+  nvidia
+  intel
+end
+
+def vendor_from_id(id: U32) -> Vendor
+  if id == pci_vendor_amd
+    return Vendor.amd
+  end
+  if id == pci_vendor_nvidia
+    return Vendor.nvidia
+  end
+  if id == pci_vendor_intel
+    return Vendor.intel
+  end
+  Vendor.other
+end
+
+def vendor_name(v: Vendor) -> String
+  match v
+  when .amd
+    "amd"
+  when .nvidia
+    "nvidia"
+  when .intel
+    "intel"
+  else
+    "other"
+  end
+end
+
+enum SupportTier
+  verified
+  experimental
+  unsupported_legacy
+end
+
+def tier_name(t: SupportTier) -> String
+  match t
+  when .verified
+    "verified"
+  when .experimental
+    "experimental"
+  else
+    "unsupported_legacy"
+  end
+end
+
+enum KernelDriver
+  unknown
+  nvidia
+  nouveau
+  nova
+  amdgpu
+  radeon
+  xe
+  i915
+  virtio_pci
+  other
+end
+
+def driver_name(d: KernelDriver) -> String
+  match d
+  when .nvidia
+    "nvidia"
+  when .nouveau
+    "nouveau"
+  when .nova
+    "nova"
+  when .amdgpu
+    "amdgpu"
+  when .radeon
+    "radeon"
+  when .xe
+    "xe"
+  when .i915
+    "i915"
+  when .virtio_pci
+    "virtio-pci"
+  when .other
+    "other"
+  else
+    "unknown"
+  end
+end
+
+enum HybridMode
+  none
+  nvidia_prime
+  intel_arc_prime
+  other
+end
+
+def hybrid_mode_name(h: HybridMode) -> String
+  match h
+  when .nvidia_prime
+    "nvidia_prime"
+  when .intel_arc_prime
+    "intel_arc_prime"
+  when .other
+    "other_hybrid"
+  else
+    "none"
+  end
+end
+
+struct Descriptor
+  vendor_id: U32
+  device_id: U32
+  vendor: Vendor
+  tier: SupportTier
+  pascal_floor_met: Bool
+  rtx2000_floor_met: Bool
+  is_discrete_hint: Bool
+  kernel_driver: KernelDriver
+  vram_bar_bytes: U64
+  rebar_enabled: Bool
+  is_boot_vga: Bool
+  is_3d_controller: Bool
+end
+
+struct SystemTopology
+  primary: Descriptor
+  display_gpu: Descriptor
+  has_display_gpu: Bool
+  is_hybrid: Bool
+  hybrid_mode: HybridMode
+end
+
+struct EnvEntry
+  key: String
+  value: String
+end
+
+class VendorEnvPlan
+  gpu: Descriptor
+  enable_wayland_explicit_sync: Bool
+  disable_legacy_x11_assumptions: Bool
+  enable_wayland_fractional: Bool
+  warn_legacy_gpu: Bool
+  warn_rebar_disabled: Bool
+  warn_amd_legacy_radeon_driver: Bool
+  warn_intel_missing_xe_driver: Bool
+  is_hybrid_prime: Bool
+  hybrid_mode: HybridMode
+  entries: Array[EnvEntry]
+
+  def initialize(@gpu: Descriptor, @is_hybrid_prime: Bool, @hybrid_mode: HybridMode)
+    @enable_wayland_explicit_sync = false
+    @disable_legacy_x11_assumptions = false
+    @enable_wayland_fractional = false
+    @warn_legacy_gpu = false
+    @warn_rebar_disabled = false
+    @warn_amd_legacy_radeon_driver = false
+    @warn_intel_missing_xe_driver = false
+    @entries = Array[EnvEntry].new()
+  end
+
+  def get(key: String) -> String?
+    i: Usize = 0
+    while i < @entries.len
+      if @entries[i].key == key
+        return @entries[i].value
+      end
+      i += 1
+    end
+    nil
+  end
+
+  def append_entry(key: String, value: String) -> Void
+    @entries.push(EnvEntry.new(key, value))
+  end
+end
+
+def parse_sysfs_hex_u64(raw: String) -> U64?
+  trimmed = str.trim(raw)
+  if trimmed.len == 0
+    return nil
+  end
+  if str.starts_with(trimmed, "0x") or str.starts_with(trimmed, "0X")
+    trimmed = trimmed.slice(2, trimmed.len).to_string
+  end
+  if trimmed.len == 0 or trimmed.len > 16
+    return nil
+  end
+  acc: U64 = 0
+  i: Usize = 0
+  while i < trimmed.len
+    c = trimmed[i]
+    d: U64 = 0
+    if c >= '0' and c <= '9'
+      d = (c - '0').to_u64
+    elsif c >= 'a' and c <= 'f'
+      d = (c - 'a').to_u64 + 10
+    elsif c >= 'A' and c <= 'F'
+      d = (c - 'A').to_u64 + 10
+    else
+      return nil
+    end
+    acc = (acc << 4) | d
+    i += 1
+  end
+  acc
+end
+
+def parse_sysfs_hex_id(raw: String) -> U32?
+  v = parse_sysfs_hex_u64(raw)
+  if v == nil or v > 0xFFFFFFFF
+    return nil
+  end
+  v.to_u32
+end
+
+def is_display_controller_class(raw_class: String) -> Bool
+  code = parse_sysfs_hex_id(raw_class)
+  if code == nil
+    return false
+  end
+  ((code >> 16) & 0xFF) == pci_class_display_base
+end
+
+def is_3d_controller_class(raw_class: String) -> Bool
+  code = parse_sysfs_hex_id(raw_class)
+  if code == nil
+    return false
+  end
+  ((code >> 16) & 0xFF) == pci_class_display_base and ((code >> 8) & 0xFF) == pci_subclass_3d_controller
+end
+
+def parse_pci_resource_vram_bar_bytes(raw_resource: String) -> U64
+  max_prefetch: U64 = 0
+  max_any: U64 = 0
+  lines = str.split(raw_resource, '\n')
+  i: Usize = 0
+  while i < lines.len and i < 6
+    fs_arr = str.fields(lines[i])
+    if fs_arr.len >= 3
+      s_opt = parse_sysfs_hex_u64(fs_arr[0])
+      e_opt = parse_sysfs_hex_u64(fs_arr[1])
+      f_opt = parse_sysfs_hex_u64(fs_arr[2])
+      if s_opt != nil and e_opt != nil and f_opt != nil
+        start_v = s_opt
+        end_v = e_opt
+        flags = f_opt
+        if !((start_v == 0 and end_v == 0) or end_v < start_v or (flags & io_resource_mem) == 0)
+          sz = (end_v - start_v) + 1
+          if sz > max_any
+            max_any = sz
+          end
+          if (flags & io_resource_prefetch) != 0 and sz > max_prefetch
+            max_prefetch = sz
+          end
+        end
+      end
+    end
+    i += 1
+  end
+  if max_prefetch > 0
+    return max_prefetch
+  end
+  max_any
+end
+
+def parse_kernel_driver_from_symlink_target(target: String) -> KernelDriver
+  trimmed = str.trim_right(str.trim(target), "/")
+  if trimmed.len == 0
+    return KernelDriver.unknown
+  end
+  base = path.basename(trimmed)
+  if base == "nvidia"
+    return KernelDriver.nvidia
+  elsif base == "nouveau"
+    return KernelDriver.nouveau
+  elsif base == "nova"
+    return KernelDriver.nova
+  elsif base == "amdgpu"
+    return KernelDriver.amdgpu
+  elsif base == "radeon"
+    return KernelDriver.radeon
+  elsif base == "xe"
+    return KernelDriver.xe
+  elsif base == "i915"
+    return KernelDriver.i915
+  elsif base == "virtio-pci"
+    return KernelDriver.virtio_pci
+  end
+  KernelDriver.other
+end
+
+def is_nvidia_pascal_or_newer(device_id: U32) -> Bool
+  (device_id >= nvidia_gp100_min_device_id and device_id <= nvidia_gp100_max_device_id) or device_id >= nvidia_pascal_min_device_id
+end
+
+def is_intel_arc_or_xe(device_id: U32) -> Bool
+  hi = device_id & 0xFF00
+  (hi == 0x3E00 or hi == 0x5900 or hi == 0x8A00 or hi == 0x9B00 or hi == 0x4600 or hi == 0x4900 or hi == 0x4C00 or hi == 0x5600 or hi == 0x6400 or hi == 0x7D00 or hi == 0x9A00 or hi == 0xA700 or hi == 0xB000 or hi == 0xE200)
+end
+
+def is_intel_discrete_arc(device_id: U32) -> Bool
+  hi = device_id & 0xFF00
+  hi == 0x4900 or hi == 0x5600 or hi == 0xE200
+end
+
+def is_intel_xe_preferred(device_id: U32) -> Bool
+  hi = device_id & 0xFF00
+  hi == 0x6400 or hi == 0xB000 or hi == 0xE200
+end
+
+def is_rebar_recommended_gpu(g: Descriptor) -> Bool
+  match g.vendor
+  when .intel
+    is_intel_discrete_arc(g.device_id)
+  when .nvidia
+    g.device_id >= nvidia_rtx3000_min_device_id
+  when .amd
+    g.device_id >= amd_rdna2_min_device_id
+  else
+    false
+  end
+end
+
+def classify_pci_ids(vendor_id: U32, device_id: U32) -> Descriptor
+  v = vendor_from_id(vendor_id)
+  match v
+  when .amd
+    return Descriptor.new(vendor_id, device_id, Vendor.amd, SupportTier.verified, false, false, device_id >= 0x6000, KernelDriver.unknown, 0, false, false, false)
+  when .nvidia
+    meets_pascal = is_nvidia_pascal_or_newer(device_id)
+    tier = SupportTier.unsupported_legacy
+    if meets_pascal
+      tier = SupportTier.experimental
+    end
+    return Descriptor.new(vendor_id, device_id, Vendor.nvidia, tier, meets_pascal, device_id >= nvidia_rtx2000_min_device_id, true, KernelDriver.unknown, 0, false, false, false)
+  when .intel
+    tier = SupportTier.unsupported_legacy
+    if is_intel_arc_or_xe(device_id)
+      tier = SupportTier.experimental
+    end
+    return Descriptor.new(vendor_id, device_id, Vendor.intel, tier, false, false, is_intel_discrete_arc(device_id), KernelDriver.unknown, 0, false, false, false)
+  else
+    return Descriptor.new(vendor_id, device_id, Vendor.other, SupportTier.experimental, false, false, false, KernelDriver.unknown, 0, false, false, false)
+  end
+end
+
+def classify_sysfs_gpu(vendor_str: String, device_str: String) -> Descriptor?
+  vid = parse_sysfs_hex_id(vendor_str)
+  did = parse_sysfs_hex_id(device_str)
+  if vid == nil or did == nil
+    return nil
+  end
+  classify_pci_ids(vid, did)
+end
+
+def gpu_priority_score(g: Descriptor) -> U32
+  discrete_bonus: U32 = 0
+  if g.is_discrete_hint and g.tier != SupportTier.unsupported_legacy
+    discrete_bonus = 500
+  elsif g.is_discrete_hint
+    discrete_bonus = 40
+  end
+  tier_score: U32 = 50
+  match g.tier
+  when .verified
+    tier_score = 300
+  when .experimental
+    tier_score = 200
+  else
+    tier_score = 50
+  end
+  known_bonus: U32 = 0
+  if g.vendor != Vendor.other
+    known_bonus = 10
+  end
+  discrete_bonus + tier_score + known_bonus
+end
+
+def select_primary_gpu(gpus: Array[Descriptor]) -> Descriptor?
+  if gpus.len == 0
+    return nil
+  end
+  best = gpus[0]
+  best_score = gpu_priority_score(best)
+  i: Usize = 1
+  while i < gpus.len
+    cand = gpus[i]
+    sc = gpu_priority_score(cand)
+    if sc > best_score
+      best = cand
+      best_score = sc
+    end
+    i += 1
+  end
+  best
+end
+
+def analyze_topology(gpus: Array[Descriptor]) -> SystemTopology?
+  primary_opt = select_primary_gpu(gpus)
+  if primary_opt == nil
+    return nil
+  end
+  primary = primary_opt
+  has_boot_vga = false
+  boot_vga = primary
+  has_igpu = false
+  igpu = primary
+
+  i: Usize = 0
+  while i < gpus.len
+    g = gpus[i]
+    if g.is_boot_vga and !has_boot_vga
+      boot_vga = g
+      has_boot_vga = true
+    end
+    if !g.is_discrete_hint and !has_igpu
+      igpu = g
+      has_igpu = true
+    end
+    i += 1
+  end
+
+  display_gpu = primary
+  if has_boot_vga
+    display_gpu = boot_vga
+  elsif has_igpu and primary.is_discrete_hint
+    display_gpu = igpu
+  end
+
+  display_same = (display_gpu.vendor_id == primary.vendor_id and display_gpu.device_id == primary.device_id and display_gpu.is_discrete_hint == primary.is_discrete_hint)
+
+  is_hybrid = (gpus.len >= 2 and primary.is_discrete_hint and primary.tier != SupportTier.unsupported_legacy and has_igpu and (!display_same or primary.is_3d_controller))
+
+  hybrid_mode = HybridMode.none
+  if is_hybrid
+    if primary.vendor == Vendor.nvidia and primary.kernel_driver == KernelDriver.nvidia
+      hybrid_mode = HybridMode.nvidia_prime
+    elsif primary.vendor == Vendor.intel and is_intel_discrete_arc(primary.device_id)
+      hybrid_mode = HybridMode.intel_arc_prime
+    else
+      hybrid_mode = HybridMode.other
+    end
+  end
+
+  SystemTopology.new(primary, display_gpu, true, is_hybrid, hybrid_mode)
+end
+
+def build_env_defaults_for_topology(topo: SystemTopology) -> VendorEnvPlan
+  g = topo.primary
+  plan = VendorEnvPlan.new(g, topo.is_hybrid, topo.hybrid_mode)
+  plan.append_entry("PISCO_GPU_VENDOR", vendor_name(g.vendor))
+  plan.append_entry("PISCO_GPU_TIER", tier_name(g.tier))
+  if g.rebar_enabled
+    plan.append_entry("PISCO_GPU_REBAR", "1")
+  else
+    plan.append_entry("PISCO_GPU_REBAR", "0")
+  end
+  if g.kernel_driver != KernelDriver.unknown
+    plan.append_entry("PISCO_GPU_DRIVER", driver_name(g.kernel_driver))
+  end
+  if g.vram_bar_bytes > 0 and !g.rebar_enabled and is_rebar_recommended_gpu(g)
+    plan.warn_rebar_disabled = true
+  end
+
+  match g.vendor
+  when .amd
+    plan.enable_wayland_fractional = true
+    plan.disable_legacy_x11_assumptions = true
+    plan.append_entry("PISCO_WAYLAND_FRACTIONAL_SCALING", "1")
+    if g.kernel_driver == KernelDriver.radeon
+      plan.warn_amd_legacy_radeon_driver = true
+    end
+    if topo.is_hybrid
+      plan.append_entry("DRI_PRIME", "1")
+    end
+  when .nvidia
+    if g.pascal_floor_met
+      plan.enable_wayland_explicit_sync = true
+      plan.disable_legacy_x11_assumptions = true
+      plan.enable_wayland_fractional = true
+
+      proprietary_owns_display = (g.kernel_driver == KernelDriver.nvidia and !topo.is_hybrid)
+      if proprietary_owns_display
+        plan.append_entry("__GL_GSYNC_ALLOWED", "1")
+        plan.append_entry("GBM_BACKEND", "nvidia-drm")
+      elsif topo.is_hybrid and g.kernel_driver == KernelDriver.nvidia
+        plan.append_entry("__NV_PRIME_RENDER_OFFLOAD", "1")
+        plan.append_entry("__VK_LAYER_NV_optimus", "NVIDIA_only")
+        plan.append_entry("__GLX_VENDOR_LIBRARY_NAME", "nvidia")
+      elsif topo.is_hybrid and (g.kernel_driver == KernelDriver.nouveau or g.kernel_driver == KernelDriver.nova)
+        plan.append_entry("DRI_PRIME", "1")
+      end
+      plan.append_entry("PISCO_WAYLAND_EXPLICIT_SYNC", "1")
+      plan.append_entry("PISCO_DISABLE_LEGACY_X11", "1")
+      plan.append_entry("PISCO_WAYLAND_FRACTIONAL_SCALING", "1")
+    else
+      plan.warn_legacy_gpu = true
+      plan.append_entry("PISCO_LEGACY_GPU_WARNING", "1")
+    end
+  when .intel
+    if g.tier == SupportTier.experimental
+      plan.disable_legacy_x11_assumptions = true
+      plan.enable_wayland_fractional = true
+      if is_intel_xe_preferred(g.device_id) and g.kernel_driver != KernelDriver.xe and g.kernel_driver != KernelDriver.unknown
+        plan.warn_intel_missing_xe_driver = true
+      end
+      if topo.hybrid_mode == HybridMode.intel_arc_prime
+        plan.append_entry("DRI_PRIME", "1")
+      end
+      plan.append_entry("PISCO_WAYLAND_FRACTIONAL_SCALING", "1")
+    else
+      plan.warn_legacy_gpu = true
+      plan.append_entry("PISCO_LEGACY_GPU_WARNING", "1")
+    end
+  else
+    plan.enable_wayland_fractional = true
+    plan.append_entry("PISCO_WAYLAND_FRACTIONAL_SCALING", "1")
+  end
+  plan
+end
+
+def build_env_defaults(g: Descriptor) -> VendorEnvPlan
+  build_env_defaults_for_topology(SystemTopology.new(g, g, true, false, HybridMode.none))
+end
+
+def detect_all_gpus_in_dir(sysfs_dir: String) -> Array[Descriptor]
+  out = Array[Descriptor].new()
+  res = fs.list_dir(sysfs_dir)
+  match res
+  when .ok(entries)
+    i: Usize = 0
+    while i < entries.len
+      dev_dir = path.join(sysfs_dir, entries[i].name)
+      class_raw = posix.read_proc_text(path.join(dev_dir, "class"))
+      if class_raw != nil and is_display_controller_class(class_raw)
+        vendor_raw = posix.read_proc_text(path.join(dev_dir, "vendor"))
+        device_raw = posix.read_proc_text(path.join(dev_dir, "device"))
+        if vendor_raw != nil and device_raw != nil
+          g_opt = classify_sysfs_gpu(vendor_raw, device_raw)
+          if g_opt != nil
+            g = g_opt
+            is_3d = is_3d_controller_class(class_raw)
+            kdrv = g.kernel_driver
+            drv_link = fs.readlink(path.join(dev_dir, "driver"))
+            match drv_link
+            when .ok(target)
+              kdrv = parse_kernel_driver_from_symlink_target(target)
+            when .err(_)
+              # keep unknown
+            end
+            vram_bytes: U64 = g.vram_bar_bytes
+            rebar = g.rebar_enabled
+            res_raw = posix.read_proc_text(path.join(dev_dir, "resource"))
+            if res_raw != nil
+              vram_bytes = parse_pci_resource_vram_bar_bytes(res_raw)
+              rebar = (vram_bytes >= rebar_min_bytes)
+            end
+            boot_vga = g.is_boot_vga
+            bv_raw = posix.read_proc_text(path.join(dev_dir, "boot_vga"))
+            if bv_raw != nil
+              boot_vga = (str.trim(bv_raw) == "1")
+            end
+            out.push(Descriptor.new(
+              g.vendor_id,
+              g.device_id,
+              g.vendor,
+              g.tier,
+              g.pascal_floor_met,
+              g.rtx2000_floor_met,
+              g.is_discrete_hint,
+              kdrv,
+              vram_bytes,
+              rebar,
+              boot_vga,
+              is_3d
+            ))
+          end
+        end
+      end
+      i += 1
+    end
+  when .err(_)
+    # ignore
+  end
+  out
+end
+
+def detect_system_topology_in_dir(sysfs_dir: String) -> SystemTopology?
+  analyze_topology(detect_all_gpus_in_dir(sysfs_dir))
+end
+
+def detect_system_topology() -> SystemTopology?
+  detect_system_topology_in_dir(default_pci_sysfs_dir)
+end
+
+def detect_primary_gpu_in_dir(sysfs_dir: String) -> Descriptor?
+  topo = detect_system_topology_in_dir(sysfs_dir)
+  if topo == nil
+    return nil
+  end
+  topo.primary
+end
+
+def apply_env_defaults_for_topology(env_map: StrMap, topo: SystemTopology) -> VendorEnvPlan
+  plan = build_env_defaults_for_topology(topo)
+  i: Usize = 0
+  while i < plan.entries.len
+    entry = plan.entries[i]
+    if !env_map.has(entry.key)
+      env_map.set(entry.key, entry.value)
+    end
+    i += 1
+  end
+  plan
+end
+
+def apply_env_defaults(env_map: StrMap, g: Descriptor) -> VendorEnvPlan
+  plan = build_env_defaults(g)
+  i: Usize = 0
+  while i < plan.entries.len
+    entry = plan.entries[i]
+    if !env_map.has(entry.key)
+      env_map.set(entry.key, entry.value)
+    end
+    i += 1
+  end
+  plan
+end

@@ -1,0 +1,97 @@
+# SPDX-License-Identifier: Apache-2.0
+# Copyright (c) 2026 buntatoes
+#
+# Vodka .reg file helpers for Pisco prefix creation and version migration.
+
+import "std/fs" as fs
+import "std/str" as str
+import "internal/fsutil" as fsutil
+
+struct RegResult
+  old_val: String
+  found: Bool
+  ok: Bool
+end
+
+def get_replace_reg_value(file_path: String, key: String, name: String, new_value: String?) -> RegResult
+  if !fsutil.file_exists(file_path, true)
+    return RegResult.new("", false, true)
+  end
+  raw = fs.read_file(file_path)
+  if raw == nil
+    return RegResult.new("", false, true)
+  end
+  name_str = "\"#{name}\"="
+  out = Array[U8].new()
+  found_key = false
+  replaced = false
+  old_val = ""
+  has_old = false
+
+  start: Usize = 0
+  while start < raw.len
+    nl: Usize = start
+    while nl < raw.len and raw[nl] != '\n'
+      nl += 1
+    end
+    line_end = nl
+    if nl < raw.len
+      line_end = nl + 1
+    end
+    line = raw.slice(start, line_end).to_string
+    start = line_end
+
+    if !replaced
+      if line.len > 0 and line[0] == '['
+        if found_key
+          return RegResult.new("", false, true)
+        end
+        if line.len >= 1 + key.len and line.slice(1, 1 + key.len).to_string == key
+          found_key = true
+        end
+      elsif found_key
+        idx = str.index_of(line, name_str)
+        if idx != nil
+          old_val = line.slice(idx + name_str.len, line.len).to_string
+          has_old = true
+          if new_value != nil
+            nv = new_value
+            repl = name_str + nv
+            if nv.len == 0 or nv[nv.len - 1] != '\n'
+              repl = repl + "\n"
+            end
+            ri: Usize = 0
+            while ri < repl.len
+              out.push(repl[ri])
+              ri += 1
+            end
+            replaced = true
+            next
+          end
+          return RegResult.new(old_val, true, true)
+        end
+      end
+    end
+
+    if new_value != nil
+      li: Usize = 0
+      while li < line.len
+        out.push(line[li])
+        li += 1
+      end
+    end
+  end
+
+  if replaced
+    new_path = file_path + ".new"
+    old_path = file_path + ".old"
+    if !fs.write_file(new_path, out.as_slice.to_string)
+      return RegResult.new(old_val, has_old, false)
+    end
+    if !fs.rename(file_path, old_path)
+      _ = fs.remove(file_path)
+    end
+    _ = fs.rename(new_path, file_path)
+  end
+  RegResult.new(old_val, has_old, true)
+end

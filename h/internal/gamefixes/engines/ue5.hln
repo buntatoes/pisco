@@ -1,0 +1,10 @@
+# SPDX-License-Identifier: Apache-2.0
+# Copyright (c) 2026 buntatoes
+#
+# Tier 2 Engine Module: Unreal Engine 5.
+
+import "internal/gamefixes/types" as t
+
+def profile() -> EngineProfile
+  t.make_engine_profile(EngineKind.ue5, "ue5", "Unreal Engine 5")
+end

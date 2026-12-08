@@ -1,0 +1,61 @@
+# SPDX-License-Identifier: Apache-2.0
+# Copyright (c) 2026 buntatoes
+#
+# Shared types for Pisco's 3-tier launcher compatibility architecture:
+#   Tier 1: Universal Core launcher/prefix runtime
+#   Tier 2: Engine Modules (`h/internal/gamefixes/engines/*.hln`)
+#   Tier 3: Per-Game Modules (`h/internal/gamefixes/games/g<appid>_<slug>.hln`)
+
+struct EnvOverride
+  key: String
+  value: String
+end
+
+enum GameStatus
+  in_progress
+  playable
+  conditions
+  planned
+  broken
+end
+
+enum EngineKind
+  generic
+  unity
+  ue4
+  ue5
+  sdl_love
+  source
+  custom
+end
+
+struct EngineProfile
+  kind: EngineKind
+  slug: String
+  name: String
+  compat_flags: Array[String]
+  env_defaults: Array[EnvOverride]
+  before_launch: (Fn(String) -> Void)?
+end
+
+struct GameFixProfile
+  appid: String
+  name: String
+  engine: EngineKind
+  status: GameStatus
+  compat_flags: Array[String]
+  env_defaults: Array[EnvOverride]
+  before_launch: (Fn(String) -> Void)?
+end
+
+def make_engine_profile(kind: EngineKind, slug: String, name: String) -> EngineProfile
+  EngineProfile.new(kind, slug, name, Array[String].new(), Array[EnvOverride].new(), nil)
+end
+
+def make_game_profile(appid: String, name: String, engine: EngineKind, status: GameStatus) -> GameFixProfile
+  GameFixProfile.new(appid, name, engine, status, Array[String].new(), Array[EnvOverride].new(), nil)
+end
+
+def empty_game_profile() -> GameFixProfile
+  GameFixProfile.new("", "", EngineKind.generic, GameStatus.in_progress, Array[String].new(), Array[EnvOverride].new(), nil)
+end

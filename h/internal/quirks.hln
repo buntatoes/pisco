@@ -1,0 +1,160 @@
+# SPDX-License-Identifier: Apache-2.0
+# Copyright (c) 2026 buntatoes
+#
+# Structured per-game compatibility quirks table for Pisco launcher dispatch.
+
+def contains(list: Array[String], needle: String) -> Bool
+  i: Usize = 0
+  while i < list.len
+    if list[i] == needle
+      return true
+    end
+    i += 1
+  end
+  false
+end
+
+def nomfdxgiman_appids() -> Array[String]
+  ["1331440", "2620730", "2882920", "2712910"]
+end
+
+def noopwr_appids() -> Array[String]
+  [
+    "1172620", "962130", "495420", "976730", "1017900", "1056090",
+    "1293830", "1551360", "813780", "933110", "1466860", "1097840",
+    "1244950", "1189800", "1184050", "1240440", "1250410", "1672970",
+    "1180660", "1238430", "1266670", "230410", "3513350", "3728370"
+  ]
+end
+
+def noforcelgadd_appids() -> Array[String]
+  ["2710", "1621680", "888040"]
+end
+
+def hidevggpu_appids() -> Array[String]
+  ["257420", "2021880"]
+end
+
+def hideintelgpu_appids() -> Array[String]
+  ["1977170"]
+end
+
+def heapdelayfree_appids() -> Array[String]
+  ["202990", "212910", "499100", "1404090", "2052410", "789910", "1183470", "876340"]
+end
+
+def heapzeromemory_appids() -> Array[String]
+  ["21980", "553850", "2055290"]
+end
+
+def heaptopdown_appids() -> Array[String]
+  ["71230", "3328910"]
+end
+
+def nofsync_appids() -> Array[String]
+  ["2630", "1060210", "414740", "201510", "1233880"]
+end
+
+def disablenvapi_appids() -> Array[String]
+  ["1088850", "1418100", "2080180", "1939100", "435150", "2176900", "2853730", "1761380"]
+end
+
+def disablenvapi_non_nvidia_appids() -> Array[String]
+  [
+    "1808500", "2073850", "108710", "202750", "505170", "255220",
+    "44350", "407810", "233130", "2067160", "2621010", "368500",
+    "1524630", "1233570", "292030"
+  ]
+end
+
+def hidenvgpu_appids() -> Array[String]
+  ["2698940"]
+end
+
+def forcenvapi_appids() -> Array[String]
+  ["2395210", "1577120"]
+end
+
+def hideapu_appids() -> Array[String]
+  ["1252330"]
+end
+
+def fnad3d11_appids() -> Array[String]
+  ["249610", "287240", "280200", "312530", "448230", "1072860", "512490"]
+end
+
+def noxalia_compat_appids() -> Array[String]
+  ["247660", "1026680", "3513350", "3837340"]
+end
+
+def nohardwarescheduling_compat_appids() -> Array[String]
+  ["275850", "2012840"]
+end
+
+def lookup_cpu_limit(appid: String) -> String?
+  if appid == "19900" or appid == "298110" or appid == "20920" or appid == "35130" or appid == "55150" or appid == "204450" or appid == "316260" or appid == "65540"
+    return "16"
+  end
+  if appid == "15620" or appid == "20570" or appid == "56400" or appid == "10150" or appid == "259170" or appid == "115320"
+    return "8"
+  end
+  if appid == "618970" or appid == "11440"
+    return "4"
+  end
+  if appid == "2229830"
+    return "1"
+  end
+  if appid == "286810"
+    return "30"
+  end
+  if appid == "70000"
+    return "28"
+  end
+  if appid == "1038250"
+    return "P"
+  end
+  nil
+end
+
+def openssl_ia32cap_game_ids() -> Array[String]
+  [
+    "661920", "558260", "386360", "487720", "879420", "649950", "1150080", "463150",
+    "420290", "1092660", "1052070", "399810", "967390", "968870", "544920", "1055610",
+    "682990", "551770", "392110", "447020", "834280", "890880", "433530", "521890",
+    "783170", "1195460", "1029890", "535850", "711750", "882020", "824280", "775900",
+    "415200", "748360", "1058450", "556180", "561600", "798290", "366870", "485030",
+    "469610", "759740", "1342260", "425670", "1096570", "492230", "996580", "437630",
+    "442780", "433100", "406970", "451520", "1237970", "1051200", "285190", "1133320",
+    "522020"
+  ]
+end
+
+def ddraw_native_game_ids() -> Array[String]
+  ["500810", "4249100", "4249110", "4249130", "4249150"]
+end
+
+def limit_res16_game_ids() -> Array[String]
+  ["39540"]
+end
+
+def limit_res32_game_ids() -> Array[String]
+  ["524220", "814380", "374320", "357190", "730830", "229480"]
+end
+
+def spoof_steam_input_game_ids() -> Array[String]
+  ["939960", "250900", "297860"]
+end
+
+def wow64_game_ids() -> Array[String]
+  ["747920", "4005300"]
+end
+
+def limit_addr_space_appids() -> Array[String]
+  ["1282270", "2963870", "4212480"]
+end
+
+def cod_steam_exe_game_ids() -> Array[String]
+  ["311210", "1985810", "1549250"]
+end
+
+const default_builtin_dll_copy: String = "d3dcompiler_*.dll,d3dcsx*.dll,d3dx*.dll,dx8vb.dll,x3daudio*.dll,xactengine*.dll,xapofx*.dll,xaudio*.dll,xinput*.dll,atl1*.dll,atl.dll,concrt*.dll,msvcp1*.dll,msvcrt*.dll,msvcp7*.dll,msvcp6*.dll,msvcp_win.dll,msvcr1*.dll,msvcrt*.dll,msvcr7*.dll,vcamp1*.dll,vcomp1*.dll,vccorlib1*.dll,vcruntime1*.dll,ucrtbase.dll,comctl32.dll,ntdll.dll,vulkan-1.dll,ir50_32.dll"

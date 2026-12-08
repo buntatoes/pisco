@@ -1,0 +1,13 @@
+# SPDX-License-Identifier: Apache-2.0
+# Copyright (c) 2026 buntatoes
+#
+# Tier 3 Isolated Pisco Launcher Profile: 9 Kings (Steam AppID 2784470).
+
+import "internal/gamefixes/types" as t
+
+const appid: String = "2784470"
+const name: String = "9 Kings"
+
+def profile() -> GameFixProfile
+  t.make_game_profile(appid, name, EngineKind.unity, GameStatus.playable)
+end

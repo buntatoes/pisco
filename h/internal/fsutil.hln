@@ -1,0 +1,422 @@
+# SPDX-License-Identifier: Apache-2.0
+# Copyright (c) 2026 buntatoes
+#
+# Filesystem, advisory file locking, wildcard matching, and Linux ext4/f2fs
+# casefold utilities for the Pisco launcher and companion tools.
+
+import "std/result"
+import "std/fs" as fs
+import "std/map" as map
+import "std/path" as path
+import "std/str" as str
+import "internal/posix" as posix
+
+class FileLock
+  lock_path: String
+  fd: I32
+
+  def initialize(@lock_path: String)
+    @fd = -1
+  end
+
+  def acquire() -> Bool
+    parent = path.dirname(@lock_path)
+    if parent.len > 0 and parent != "."
+      if !fs.mkdir_all(parent)
+        return false
+      end
+    end
+    fd = posix.open_fd(@lock_path, posix.o_creat | posix.o_rdwr, 438)
+    if fd < 0
+      return false
+    end
+    if !posix.flock_fd(fd, posix.lock_ex)
+      posix.close_fd(fd)
+      return false
+    end
+    @fd = fd
+    true
+  end
+
+  def release() -> Void
+    if @fd < 0
+      return
+    end
+    _ = posix.flock_fd(@fd, posix.lock_un)
+    posix.close_fd(@fd)
+    @fd = -1
+  end
+end
+
+def file_exists(p: String, follow_symlinks: Bool) -> Bool
+  if follow_symlinks
+    return posix.stat_path(p) != nil
+  end
+  posix.lstat_path(p) != nil
+end
+
+def is_dir(p: String) -> Bool
+  st = posix.stat_path(p)
+  if st == nil
+    return false
+  end
+  st.is_dir()
+end
+
+def is_regular_file(p: String) -> Bool
+  st = posix.stat_path(p)
+  if st == nil
+    return false
+  end
+  st.is_reg()
+end
+
+def is_symlink(p: String) -> Bool
+  st = posix.lstat_path(p)
+  if st == nil
+    return false
+  end
+  st.is_symlink()
+end
+
+def is_writable(p: String) -> Bool
+  posix.access_path(p, posix.w_ok)
+end
+
+def same_file(a: String, b: String) -> Bool
+  sa = posix.stat_path(a)
+  if sa == nil
+    return false
+  end
+  sb = posix.stat_path(b)
+  if sb == nil
+    return false
+  end
+  sa.dev == sb.dev and sa.ino == sb.ino
+end
+
+def copy_file(src: String, dst: String) -> Bool
+  parent = path.dirname(dst)
+  if parent.len > 0 and parent != "."
+    if !fs.mkdir_all(parent)
+      return false
+    end
+  end
+  st = posix.stat_path(src)
+  if st == nil
+    return false
+  end
+  mode: I32 = st.perm().to_i32
+  if mode == 0
+    mode = 420
+  end
+  in_fd = posix.open_fd(src, posix.o_rdonly, 0)
+  if in_fd < 0
+    return false
+  end
+  out_fd = posix.open_fd(dst, posix.o_creat | posix.o_wronly | posix.o_trunc, mode)
+  if out_fd < 0
+    posix.close_fd(in_fd)
+    return false
+  end
+  buf = Heap.alloc_slice[U8](32768)
+  defer Heap.free_slice(buf)
+  ok = true
+  while true
+    n = posix.read_fd(in_fd, buf)
+    if n < 0
+      ok = false
+      break
+    end
+    if n == 0
+      break
+    end
+    off: I64 = 0
+    while off < n
+      chunk = buf.slice(off.to_usize, n.to_usize).to_string
+      w = posix.write_fd(out_fd, chunk)
+      if w <= 0
+        ok = false
+        break
+      end
+      off += w
+    end
+    if !ok
+      break
+    end
+  end
+  posix.close_fd(in_fd)
+  posix.close_fd(out_fd)
+  if ok
+    _ = fs.chmod(dst, mode)
+  end
+  ok
+end
+
+def append_file(p: String, data: String) -> Bool
+  parent = path.dirname(p)
+  if parent.len > 0 and parent != "."
+    if !fs.mkdir_all(parent)
+      return false
+    end
+  end
+  fd = posix.open_fd(p, posix.o_creat | posix.o_wronly | posix.o_append, 420)
+  if fd < 0
+    return false
+  end
+  ok = true
+  if data.len > 0
+    w = posix.write_fd(fd, data)
+    ok = (w == data.len.to_i64)
+  end
+  posix.close_fd(fd)
+  ok
+end
+
+def get_mtime_sec(p: String) -> I64
+  st = posix.stat_path(p)
+  if st == nil
+    return 0
+  end
+  st.mtime_sec
+end
+
+def get_mtime_str(p: String) -> String
+  "#{get_mtime_sec(p)}"
+end
+
+def sync_fs() -> Void
+  posix.sync_fs()
+end
+
+def set_dir_casefold_bit(dir_path: String) -> Void
+  posix.set_dir_casefold(dir_path)
+end
+
+def dir_sync(dst: String, src: String) -> Bool
+  if !is_dir(src)
+    return true
+  end
+  if !fs.mkdir_all(dst)
+    return false
+  end
+  src_res = fs.list_dir(src)
+  src_set = StrMap.new()
+  match src_res
+  when .ok(entries)
+    i: Usize = 0
+    while i < entries.len
+      ent = entries[i]
+      name = ent.name
+      src_set.set(name, "1")
+      s = path.join(src, name)
+      d = path.join(dst, name)
+      if is_dir(s)
+        _ = dir_sync(d, s)
+      else
+        need_copy = true
+        st_src = posix.stat_path(s)
+        st_dst = posix.stat_path(d)
+        if st_src != nil and st_dst != nil
+          if st_src.size == st_dst.size and st_src.mtime_sec == st_dst.mtime_sec and st_src.mtime_nsec == st_dst.mtime_nsec
+            need_copy = false
+          end
+        end
+        if need_copy
+          _ = copy_file(s, d)
+        end
+      end
+      i += 1
+    end
+  when .err(_)
+    return false
+  end
+
+  dst_res = fs.list_dir(dst)
+  match dst_res
+  when .ok(dst_entries)
+    j: Usize = 0
+    while j < dst_entries.len
+      nm = dst_entries[j].name
+      if !src_set.has(nm)
+        _ = fs.remove_all(path.join(dst, nm))
+      end
+      j += 1
+    end
+  when .err(_)
+    # ignore
+  end
+  true
+end
+
+def fnmatch_rec(s: String, p: String) -> Bool
+  si: Usize = 0
+  pi: Usize = 0
+  star_idx: I64 = -1
+  match_idx: Usize = 0
+  while si < s.len
+    if pi < p.len and (p[pi] == '?' or p[pi] == s[si])
+      si += 1
+      pi += 1
+    elsif pi < p.len and p[pi] == '*'
+      star_idx = pi.to_i64
+      match_idx = si
+      pi += 1
+    elsif star_idx != -1
+      pi = (star_idx + 1).to_usize
+      match_idx += 1
+      si = match_idx
+    else
+      return false
+    end
+  end
+  while pi < p.len and p[pi] == '*'
+    pi += 1
+  end
+  pi == p.len
+end
+
+def fnmatch(name: String, pattern: String) -> Bool
+  fnmatch_rec(str.to_lower(name), str.to_lower(pattern))
+end
+
+def read_file_prefix(p: String, buf: Slice[U8]) -> I64
+  fd = posix.open_fd(p, posix.o_rdonly, 0)
+  if fd < 0
+    return -1
+  end
+  total: Usize = 0
+  while total < buf.len
+    n = posix.read_fd(fd, buf.slice(total, buf.len))
+    if n < 0
+      posix.close_fd(fd)
+      return -1
+    end
+    if n == 0
+      break
+    end
+    total += n.to_usize
+  end
+  posix.close_fd(fd)
+  total.to_i64
+end
+
+def clean_path(raw: String) -> String
+  if raw.len == 0
+    return "."
+  end
+  is_abs = (raw[0] == '/')
+  parts = str.split(raw, '/')
+  stack = Array[String].new()
+  i: Usize = 0
+  while i < parts.len
+    seg = parts[i]
+    if seg.len == 0 or seg == "."
+      i += 1
+      next
+    end
+    if seg == ".."
+      if stack.len > 0 and stack[stack.len - 1] != ".."
+        _ = stack.pop
+      elsif !is_abs
+        stack.push("..")
+      end
+    else
+      stack.push(seg)
+    end
+    i += 1
+  end
+  joined = str.join(stack, "/")
+  if is_abs
+    if joined.len == 0
+      return "/"
+    end
+    return "/#{joined}"
+  end
+  if joined.len == 0
+    return "."
+  end
+  joined
+end
+
+def trim_left_slashes(s: String) -> String
+  i: Usize = 0
+  while i < s.len and s[i] == '/'
+    i += 1
+  end
+  s.slice(i, s.len).to_string
+end
+
+def relative_path(full_path: String, base_path: String) -> String?
+  c_full = clean_path(full_path)
+  c_base = clean_path(base_path)
+  if c_full == c_base
+    return "."
+  end
+  if c_base == "/"
+    return trim_left_slashes(c_full)
+  end
+  prefix = "#{c_base}/"
+  if str.starts_with(c_full, prefix)
+    return c_full.slice(prefix.len, c_full.len).to_string
+  end
+  # General fallback using common prefix
+  if (c_full.len > 0 and c_full[0] == '/') != (c_base.len > 0 and c_base[0] == '/')
+    return nil
+  end
+  fp = str.split(trim_left_slashes(c_full), '/')
+  bp = str.split(trim_left_slashes(c_base), '/')
+  common: Usize = 0
+  while common < fp.len and common < bp.len and fp[common] == bp[common]
+    common += 1
+  end
+  out = Array[String].new()
+  up = common
+  while up < bp.len
+    if bp[up].len > 0
+      out.push("..")
+    end
+    up += 1
+  end
+  dn = common
+  while dn < fp.len
+    if fp[dn].len > 0
+      out.push(fp[dn])
+    end
+    dn += 1
+  end
+  if out.len == 0
+    return "."
+  end
+  str.join(out, "/")
+end
+
+def sort_strings(xs: Array[String]) -> Void
+  i: Usize = 1
+  while i < xs.len
+    cur = xs[i]
+    j = i
+    while j > 0 and str_less(cur, xs[j - 1])
+      xs[j] = xs[j - 1]
+      j -= 1
+    end
+    xs[j] = cur
+    i += 1
+  end
+end
+
+@[nogc]
+def str_less(a: String, b: String) -> Bool
+  n = a.len
+  if b.len < n
+    n = b.len
+  end
+  i: Usize = 0
+  while i < n
+    if a[i] != b[i]
+      return a[i] < b[i]
+    end
+    i += 1
+  end
+  a.len < b.len
+end

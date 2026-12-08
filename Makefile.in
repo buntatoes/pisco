@@ -917,7 +917,7 @@ all-dist: $(DIST_LICENSE) $(DIST_APACHE_LICENSE) $(DIST_OFL_LICENSE) $(DIST_AV1_
 
 
 ##
-## pisco (static Go launcher), user_settings, etc.
+## pisco (Native H launcher), user_settings, etc.
 ##
 
 PISCO_BIN_TARGET := $(DST_BASE)/pisco

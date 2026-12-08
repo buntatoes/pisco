@@ -1,0 +1,54 @@
+# SPDX-License-Identifier: Apache-2.0
+# Copyright (c) 2026 buntatoes
+
+import "std/test" as t
+import "std/fs" as fs
+import "std/map" as map
+import "std/path" as path
+import "std/str" as str
+import "internal/distro" as distro
+import "internal/posix" as posix
+import "internal/steamrt" as steamrt
+
+def test_steam_runtime_discovery_and_solus_lsi() -> Void
+  tmp_opt = posix.make_temp_dir("pisco-steamrt-test-")
+  t.assert(tmp_opt != nil, "create temp dir")
+  if tmp_opt == nil
+    return
+  end
+  tmp = tmp_opt
+  defer fs.remove_all(tmp)
+
+  steam_dir = path.join(tmp, ".local/share/Steam")
+  linux64 = path.join(steam_dir, "linux64")
+  ubuntu32 = path.join(steam_dir, "ubuntu12_32")
+  linux32 = path.join(steam_dir, "linux32")
+  _ = fs.mkdir_all(linux64)
+  _ = fs.mkdir_all(ubuntu32)
+  _ = fs.mkdir_all(linux32)
+  _ = fs.write_file(path.join(linux64, "steamclient.so"), "stub")
+
+  env_map = StrMap.new()
+  env_map.set("HOME", tmp)
+  t.assert_eq_str(steamrt.detect_steam_client_path(env_map), steam_dir, "detect steam dir")
+
+  std_libs = steamrt.discover_local_steam_lib_dirs_for_distro(steam_dir, false)
+  t.assert(str.contains(std_libs, "ubuntu12_32"), "non-LSI includes ubuntu12_32")
+
+  lsi_libs = steamrt.discover_local_steam_lib_dirs_for_distro(steam_dir, true)
+  t.assert(!str.contains(lsi_libs, "ubuntu12_32") and str.contains(lsi_libs, "linux64"), "Solus LSI excludes ubuntu12_32")
+
+  p9 = path.join(steam_dir, "steamapps/common/Proton 9.0 (Beta)/files/lib/wine")
+  pexp = path.join(steam_dir, "steamapps/common/Proton - Experimental/files/lib/wine")
+  _ = fs.mkdir_all(p9)
+  _ = fs.mkdir_all(pexp)
+  t.assert_eq_str(steamrt.discover_host_runtime_dll_dir(env_map, steam_dir), pexp, "Experimental ranked highest")
+
+  env_map.set("PISCO_NO_HOST_STEAM_RUNTIME", "1")
+  t.assert_eq_str(steamrt.discover_host_runtime_dll_dir(env_map, steam_dir), "", "opt-out returns empty")
+
+  icd1 = path.join(tmp, "icd1")
+  _ = fs.mkdir_all(icd1)
+  solus = distro.parse_os_release("ID=solus\n", true)
+  t.assert_eq_str(steamrt.discover_distro_vulkan_icd_dirs(solus, [icd1, path.join(tmp, "missing")]), icd1, "discover existing icd1")
+end

@@ -1,0 +1,175 @@
+# SPDX-License-Identifier: Apache-2.0
+# Copyright (c) 2026 buntatoes
+#
+# Discovers the installed NVIDIA Linux driver directory containing nvngx.dll
+# in a Wayland-safe manner without requiring X11/GLX.
+
+import "std/result"
+import "std/env" as env
+import "std/fs" as fs
+import "std/json" as json
+import "std/path" as path
+import "std/str" as str
+import "internal/distro" as distro
+import "internal/fsutil" as fsutil
+
+def probe_nvidia_dll_dir_from_dir(dir: String) -> String
+  c1 = path.join(path.join(dir, "nvidia"), "wine")
+  if fsutil.file_exists(path.join(c1, "nvngx.dll"), true)
+    return c1
+  end
+  c2 = path.join(dir, "nvidia")
+  if fsutil.file_exists(path.join(c2, "nvngx.dll"), true)
+    return c2
+  end
+  ""
+end
+
+def probe_nvidia_dll_dir_from_lib_path(lib_path: String) -> String
+  if lib_path.len == 0
+    return ""
+  end
+  rp = fs.realpath(lib_path)
+  match rp
+  when .ok(real_p)
+    found = probe_nvidia_dll_dir_from_dir(path.dirname(real_p))
+    if found.len > 0
+      return found
+    end
+  when .err(_)
+    # fallback to raw path
+  end
+  if str.starts_with(lib_path, "/")
+    return probe_nvidia_dll_dir_from_dir(path.dirname(lib_path))
+  end
+  ""
+end
+
+def resolve_soname_in_lib_dirs(soname: String, lib_dirs: Array[String]) -> String
+  i: Usize = 0
+  while i < lib_dirs.len
+    d = lib_dirs[i]
+    if d.len > 0
+      cand = path.join(d, soname)
+      if fsutil.file_exists(cand, true)
+        found = probe_nvidia_dll_dir_from_lib_path(cand)
+        if found.len > 0
+          return found
+        end
+      end
+    end
+    i += 1
+  end
+  ""
+end
+
+def parse_nvidia_icd_library_path(json_text: String) -> String
+  parsed = json.parse(json_text)
+  match parsed
+  when .ok(doc)
+    icd = json.obj_get(doc, "ICD")
+    if icd == nil
+      return ""
+    end
+    lp = json.obj_get_str(icd, "library_path")
+    if lp == nil
+      return ""
+    end
+    return str.trim(lp)
+  when .err(_)
+    return ""
+  end
+end
+
+def find_nvidia_vodka_dll_dir_from_icd_files(icd_paths: Array[String], lib_search_dirs: Array[String]) -> String
+  i: Usize = 0
+  while i < icd_paths.len
+    raw = fs.read_file(icd_paths[i])
+    if raw != nil
+      lib_path = parse_nvidia_icd_library_path(raw)
+      if lib_path.len > 0
+        if str.starts_with(lib_path, "/")
+          found = probe_nvidia_dll_dir_from_lib_path(lib_path)
+          if found.len > 0
+            return found
+          end
+        else
+          found = resolve_soname_in_lib_dirs(lib_path, lib_search_dirs)
+          if found.len > 0
+            return found
+          end
+        end
+      end
+    end
+    i += 1
+  end
+  ""
+end
+
+def find_nvidia_vodka_dll_dir_in_dirs(candidate_dirs: Array[String]) -> String
+  i: Usize = 0
+  while i < candidate_dirs.len
+    d = candidate_dirs[i]
+    if fsutil.file_exists(path.join(d, "nvngx.dll"), true)
+      return d
+    end
+    i += 1
+  end
+  ""
+end
+
+def find_nvidia_vodka_dll_dir_for_distro(dinfo: Info) -> String
+  lib_dirs = Array[String].new()
+  d64 = dinfo.lib64_dirs()
+  i: Usize = 0
+  while i < d64.len
+    lib_dirs.push(d64[i])
+    i += 1
+  end
+  a64 = distro.all_lib64_dirs()
+  j: Usize = 0
+  while j < a64.len
+    lib_dirs.push(a64[j])
+    j += 1
+  end
+  ld_path = env.get("LD_LIBRARY_PATH")
+  if ld_path != nil and ld_path.len > 0
+    parts = str.split(ld_path, ':')
+    k: Usize = 0
+    while k < parts.len
+      lib_dirs.push(parts[k])
+      k += 1
+    end
+  end
+
+  sonames = ["libGLX_nvidia.so.0", "libEGL_nvidia.so.0", "libnvidia-ml.so.1"]
+  si: Usize = 0
+  while si < sonames.len
+    found = resolve_soname_in_lib_dirs(sonames[si], lib_dirs)
+    if found.len > 0
+      return found
+    end
+    si += 1
+  end
+
+  distro_icds = Array[String].new()
+  icd_dirs = dinfo.vulkan_icd_dirs()
+  ii: Usize = 0
+  while ii < icd_dirs.len
+    distro_icds.push(path.join(icd_dirs[ii], "nvidia_icd.json"))
+    ii += 1
+  end
+  f1 = find_nvidia_vodka_dll_dir_from_icd_files(distro_icds, lib_dirs)
+  if f1.len > 0
+    return f1
+  end
+  f2 = find_nvidia_vodka_dll_dir_from_icd_files(distro.all_nvidia_icd_paths(), lib_dirs)
+  if f2.len > 0
+    return f2
+  end
+  f3 = find_nvidia_vodka_dll_dir_in_dirs(dinfo.nvidia_wine_dirs())
+  if f3.len > 0
+    return f3
+  end
+  find_nvidia_vodka_dll_dir_in_dirs(distro.all_nvidia_wine_dirs())
+end

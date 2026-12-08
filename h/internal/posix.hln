@@ -1,0 +1,598 @@
+# SPDX-License-Identifier: Apache-2.0
+# Copyright (c) 2026 buntatoes
+#
+# Linux POSIX system call wrappers for Pisco launcher and regression tools.
+
+import "std/result"
+import "std/binary" as binary
+import "std/fs" as fs
+import "std/map" as map
+import "std/str" as str
+import "std/time" as time
+
+extern "C" def c_stat(p: Ptr[U8], buf: Ptr[U8]) -> I32 = "stat"
+extern "C" def c_lstat(p: Ptr[U8], buf: Ptr[U8]) -> I32 = "lstat"
+extern "C" def c_open(p: Ptr[U8], flags: I32, mode: I32) -> I32 = "open"
+extern "C" def c_close(fd: I32) -> I32 = "close"
+extern "C" def c_read(fd: I32, buf: Ptr[U8], count: Usize) -> I64 = "read"
+extern "C" def c_write(fd: I32, buf: Ptr[U8], count: Usize) -> I64 = "write"
+extern "C" def c_flock(fd: I32, op: I32) -> I32 = "flock"
+extern "C" def c_access(p: Ptr[U8], mode: I32) -> I32 = "access"
+extern "C" def c_sync() -> Void = "sync"
+extern "C" def c_ioctl_u64(fd: I32, req: U64, arg: Ptr[U64]) -> I32 = "ioctl"
+extern "C" def c_uname(buf: Ptr[U8]) -> I32 = "uname"
+extern "C" def c_getrlimit(res: I32, rlim: Ptr[U64]) -> I32 = "getrlimit"
+extern "C" def c_sysconf(name: I32) -> I64 = "sysconf"
+extern "C" def c_sched_getaffinity(pid: I32, cpusetsize: Usize, mask: Ptr[U8]) -> I32 = "sched_getaffinity"
+extern "C" def c_fork() -> I32 = "fork"
+extern "C" def c_execve(p: Ptr[U8], argv: Ptr[Ptr[U8]?], envp: Ptr[Ptr[U8]?]) -> I32 = "execve"
+extern "C" def c_chdir(p: Ptr[U8]) -> I32 = "chdir"
+extern "C" def c_setpgid(pid: I32, pgid: I32) -> I32 = "setpgid"
+extern "C" def c_dup2(oldfd: I32, newfd: I32) -> I32 = "dup2"
+extern "C" def c_pipe(fds: Ptr[I32]) -> I32 = "pipe"
+extern "C" def c_fcntl(fd: I32, cmd: I32, arg: I32) -> I32 = "fcntl"
+extern "C" def c_poll(fds: Ptr[U8], nfds: U64, timeout_ms: I32) -> I32 = "poll"
+extern "C" def c_waitpid(pid: I32, status: Ptr[I32], options: I32) -> I32 = "waitpid"
+extern "C" def c_kill(pid: I32, sig: I32) -> I32 = "kill"
+extern "C" def c_getpid() -> I32 = "getpid"
+extern "C" def c_getppid() -> I32 = "getppid"
+extern "C" def c_prctl(option: I32, arg2: U64, arg3: U64, arg4: U64, arg5: U64) -> I32 = "prctl"
+extern "C" def c_exit_raw(code: I32) -> Void = "_exit"
+extern "C" def c_mkdtemp(tmpl: Ptr[U8]) -> Ptr[U8]? = "mkdtemp"
+
+const lock_ex: I32 = 2
+const lock_un: I32 = 8
+
+const x_ok: I32 = 1
+const w_ok: I32 = 2
+
+const o_rdonly: I32 = 0
+const o_wronly: I32 = 1
+const o_rdwr: I32 = 2
+const o_creat: I32 = 64
+const o_excl: I32 = 128
+const o_trunc: I32 = 512
+const o_append: I32 = 1024
+
+const f_getfl: I32 = 3
+const f_setfl: I32 = 4
+const o_nonblock: I32 = 2048
+
+const pollin: U16 = 1
+const wnohang: I32 = 1
+const sigint: I32 = 2
+const sigkill: I32 = 9
+const sigterm: I32 = 15
+const pr_set_pdeathsig: I32 = 1
+
+const rlimit_nofile: I32 = 7
+const sc_nprocessors_onln: I32 = 84
+
+const s_ifmt: U32 = 0xF000
+const s_ifdir: U32 = 0x4000
+const s_ifreg: U32 = 0x8000
+const s_iflnk: U32 = 0xA000
+
+struct StatInfo
+  dev: U64
+  ino: U64
+  mode: U32
+  size: I64
+  mtime_sec: I64
+  mtime_nsec: I64
+
+  def is_dir() -> Bool
+    (@mode & s_ifmt) == s_ifdir
+  end
+
+  def is_reg() -> Bool
+    (@mode & s_ifmt) == s_ifreg
+  end
+
+  def is_symlink() -> Bool
+    (@mode & s_ifmt) == s_iflnk
+  end
+
+  def perm() -> U32
+    @mode & 0x1FF
+  end
+end
+
+def decode_stat_buf(buf: Slice[U8]) -> StatInfo
+  # Linux x86_64 struct stat field offsets
+  dev = binary.get_u64_le(buf, 0)
+  ino = binary.get_u64_le(buf, 8)
+  mode = binary.get_u32_le(buf, 24)
+  size = binary.get_u64_le(buf, 48).to_i64
+  mtime_sec = binary.get_u64_le(buf, 88).to_i64
+  mtime_nsec = binary.get_u64_le(buf, 96).to_i64
+  StatInfo.new(dev, ino, mode, size, mtime_sec, mtime_nsec)
+end
+
+def stat_path(p: String) -> StatInfo?
+  buf = StaticArray[U8, 160].zero()
+  if c_stat(p.cstr, buf.as_slice.ptr) != 0
+    return nil
+  end
+  decode_stat_buf(buf.as_slice)
+end
+
+def lstat_path(p: String) -> StatInfo?
+  buf = StaticArray[U8, 160].zero()
+  if c_lstat(p.cstr, buf.as_slice.ptr) != 0
+    return nil
+  end
+  decode_stat_buf(buf.as_slice)
+end
+
+def open_fd(p: String, flags: I32, mode: I32) -> I32
+  c_open(p.cstr, flags, mode)
+end
+
+def close_fd(fd: I32) -> Void
+  if fd >= 0
+    _ = c_close(fd)
+  end
+end
+
+def read_fd(fd: I32, buf: Slice[U8]) -> I64
+  c_read(fd, buf.ptr, buf.len)
+end
+
+def write_fd(fd: I32, data: String) -> I64
+  if data.len == 0
+    return 0
+  end
+  c_write(fd, data.cstr, data.len)
+end
+
+def flock_fd(fd: I32, op: I32) -> Bool
+  c_flock(fd, op) == 0
+end
+
+def access_path(p: String, mode: I32) -> Bool
+  c_access(p.cstr, mode) == 0
+end
+
+def sync_fs() -> Void
+  c_sync()
+end
+
+def set_dir_casefold(dir_path: String) -> Void
+  fd = c_open(dir_path.cstr, o_rdonly, 0)
+  if fd < 0
+    return
+  end
+  flags: U64 = 0
+  # FS_IOC_GETFLAGS = 0x80086601, FS_IOC_SETFLAGS = 0x40086602, FS_CASEFOLD_FL = 0x40000000
+  if c_ioctl_u64(fd, 0x80086601, &flags) == 0
+    flags |= 0x40000000
+    _ = c_ioctl_u64(fd, 0x40086602, &flags)
+  end
+  _ = c_close(fd)
+end
+
+def read_proc_text(p: String) -> String?
+  res = fs.read_bytes(p)
+  match res
+  when .ok(bytes)
+    return bytes.as_slice.to_string
+  when .err(_)
+    return nil
+  end
+end
+
+def read_os_env() -> StrMap
+  env_map = StrMap.new()
+  res = fs.read_bytes("/proc/self/environ")
+  match res
+  when .ok(bytes)
+    start: Usize = 0
+    i: Usize = 0
+    while i <= bytes.len
+      if i == bytes.len or bytes[i] == 0
+        if i > start
+          entry = bytes.as_slice.slice(start, i).to_string
+          eq = str.index_of(entry, "=")
+          if eq != nil
+            k = entry.slice(0, eq).to_string
+            v = entry.slice(eq + 1, entry.len).to_string
+            env_map.set(k, v)
+          end
+        end
+        start = i + 1
+      end
+      i += 1
+    end
+  when .err(_)
+    # Fallback empty map if /proc/self/environ unavailable
+  end
+  env_map
+end
+
+def env_map_to_array(env_map: StrMap) -> Array[String]
+  out = Array[String].new()
+  ks = env_map.all_keys()
+  i: Usize = 0
+  while i < ks.len
+    k = ks[i]
+    v = env_map.get(k) ?? ""
+    out.push("#{k}=#{v}")
+    i += 1
+  end
+  out
+end
+
+def clone_env_map(src: StrMap) -> StrMap
+  dst = StrMap.new()
+  ks = src.all_keys()
+  i: Usize = 0
+  while i < ks.len
+    k = ks[i]
+    v = src.get(k) ?? ""
+    dst.set(k, v)
+    i += 1
+  end
+  dst
+end
+
+def num_cpus() -> I64
+  n = c_sysconf(sc_nprocessors_onln)
+  if n <= 0
+    return 1
+  end
+  n
+end
+
+def get_rlimit_nofile_max() -> U64?
+  rlim = StaticArray[U64, 2].zero()
+  if c_getrlimit(rlimit_nofile, rlim.as_slice.ptr) != 0
+    return nil
+  end
+  rlim[1]
+end
+
+def read_cstr_field(buf: Slice[U8], off: Usize, max_len: Usize) -> String
+  end_i: Usize = 0
+  while end_i < max_len and buf[off + end_i] != 0
+    end_i += 1
+  end
+  buf.slice(off, off + end_i).to_string
+end
+
+def uname_string() -> String
+  buf = StaticArray[U8, 400].zero()
+  if c_uname(buf.as_slice.ptr) != 0
+    return ""
+  end
+  sl = buf.as_slice
+  sysname = read_cstr_field(sl, 0, 65)
+  release = read_cstr_field(sl, 130, 65)
+  version = read_cstr_field(sl, 195, 65)
+  machine = read_cstr_field(sl, 260, 65)
+  "#{sysname} #{release} #{version} #{machine}"
+end
+
+def get_current_cpu_affinity() -> String
+  mask = StaticArray[U8, 128].zero()
+  if c_sched_getaffinity(0, 128, mask.as_slice.ptr) != 0
+    return ""
+  end
+  cpus = Array[I64].new()
+  bi: Usize = 0
+  while bi < 128
+    b = mask[bi]
+    if b != 0
+      bit: U8 = 0
+      while bit < 8
+        if (b & (1.to_u8 << bit)) != 0
+          cpus.push((bi * 8).to_i64 + bit.to_i64)
+        end
+        bit += 1
+      end
+    end
+    bi += 1
+  end
+  if cpus.len == 0 or cpus.len.to_i64 >= num_cpus()
+    return ""
+  end
+  parts = Array[String].new()
+  ci: Usize = 0
+  while ci < cpus.len
+    parts.push("#{cpus[ci]}")
+    ci += 1
+  end
+  "#{cpus.len}:#{str.join(parts, ",")}"
+end
+
+def make_temp_dir(prefix: String) -> String?
+  tmpl = "#{fs.temp_dir()}/#{prefix}XXXXXX"
+  buf = Heap.alloc_slice[U8](tmpl.len + 1)
+  defer Heap.free_slice(buf)
+  i: Usize = 0
+  while i < tmpl.len
+    buf[i] = tmpl[i]
+    i += 1
+  end
+  buf[tmpl.len] = 0
+  res = c_mkdtemp(buf.ptr)
+  if res == nil
+    return nil
+  end
+  String.from_cstr(res)
+end
+
+def wait_status_to_exit_code(status: I32) -> I32
+  sig = status & 0x7F
+  if sig == 0
+    return (status >> 8) & 0xFF
+  end
+  128 + sig
+end
+
+def kill_pid(pid: I32, sig: I32) -> Bool
+  c_kill(pid, sig) == 0
+end
+
+def current_pid() -> I32
+  c_getpid()
+end
+
+def create_excl_file(p: String, data: String, mode: I32) -> Bool
+  fd = c_open(p.cstr, o_wronly | o_creat | o_excl, mode)
+  if fd < 0
+    return false
+  end
+  ok = true
+  if data.len > 0
+    n = c_write(fd, data.cstr, data.len)
+    if n != data.len.to_i64
+      ok = false
+    end
+  end
+  _ = c_close(fd)
+  ok
+end
+
+def waitpid_blocking(pid: I32) -> I32?
+  st: I32 = 0
+  r = c_waitpid(pid, &st, 0)
+  if r <= 0
+    return nil
+  end
+  wait_status_to_exit_code(st)
+end
+
+def waitpid_nohang(pid: I32) -> I32?
+  st: I32 = 0
+  r = c_waitpid(pid, &st, wnohang)
+  if r <= 0
+    return nil
+  end
+  wait_status_to_exit_code(st)
+end
+
+def set_fd_nonblock(fd: I32) -> Void
+  fl = c_fcntl(fd, f_getfl, 0)
+  if fl >= 0
+    _ = c_fcntl(fd, f_setfl, fl | o_nonblock)
+  end
+end
+
+def poll_fd_readable(fd: I32, timeout_ms: I32) -> Bool
+  pfd = StaticArray[U8, 8].zero()
+  binary.put_u32_le(pfd.as_slice, 0, fd.to_u32)
+  binary.put_u16_le(pfd.as_slice, 4, pollin)
+  binary.put_u16_le(pfd.as_slice, 6, 0)
+  r = c_poll(pfd.as_slice.ptr, 1, timeout_ms)
+  r > 0
+end
+
+def exec_child_raw(
+  prog: String,
+  argv: Array[String],
+  envp_arr: Array[String],
+  cwd: String,
+  set_pgid: Bool,
+  parent_pid: I32,
+  pdeathsig: I32,
+  stdout_fd: I32,
+  stderr_fd: I32
+) -> Void
+  if pdeathsig > 0
+    _ = c_prctl(pr_set_pdeathsig, pdeathsig.to_u64, 0, 0, 0)
+    if parent_pid > 0 and c_getppid() != parent_pid
+      c_exit_raw(1)
+    end
+  end
+  if set_pgid
+    _ = c_setpgid(0, 0)
+  end
+  if cwd.len > 0
+    _ = c_chdir(cwd.cstr)
+  end
+  if stdout_fd >= 0
+    _ = c_dup2(stdout_fd, 1)
+  end
+  if stderr_fd >= 0
+    _ = c_dup2(stderr_fd, 2)
+  end
+
+  av = Heap.alloc_slice[Ptr[U8]?](argv.len + 1)
+  i: Usize = 0
+  while i < argv.len
+    av[i] = argv[i].cstr
+    i += 1
+  end
+  av[argv.len] = nil
+
+  ev = Heap.alloc_slice[Ptr[U8]?](envp_arr.len + 1)
+  j: Usize = 0
+  while j < envp_arr.len
+    ev[j] = envp_arr[j].cstr
+    j += 1
+  end
+  ev[envp_arr.len] = nil
+
+  _ = c_execve(prog.cstr, av.ptr, ev.ptr)
+  c_exit_raw(127)
+end
+
+def spawn_full(
+  prog: String,
+  argv: Array[String],
+  envp_arr: Array[String],
+  cwd: String,
+  set_pgid: Bool,
+  stdout_fd: I32,
+  stderr_fd: I32
+) -> I32
+  pid = c_fork()
+  if pid < 0
+    return -1
+  end
+  if pid == 0
+    exec_child_raw(prog, argv, envp_arr, cwd, set_pgid, 0, 0, stdout_fd, stderr_fd)
+  end
+  pid
+end
+
+struct SpawnCombinedResult
+  pid: I32
+  read_fd: I32
+end
+
+def spawn_combined_pipe_managed(
+  prog: String,
+  argv: Array[String],
+  envp_arr: Array[String],
+  cwd: String,
+  set_pgid: Bool,
+  pdeathsig: I32
+) -> SpawnCombinedResult?
+  fds = StaticArray[I32, 2].zero()
+  if c_pipe(fds.as_slice.ptr) != 0
+    return nil
+  end
+  rfd = fds[0]
+  wfd = fds[1]
+  parent_pid = c_getpid()
+  pid = c_fork()
+  if pid < 0
+    _ = c_close(rfd)
+    _ = c_close(wfd)
+    return nil
+  end
+  if pid == 0
+    _ = c_close(rfd)
+    exec_child_raw(prog, argv, envp_arr, cwd, set_pgid, parent_pid, pdeathsig, wfd, wfd)
+  end
+  _ = c_close(wfd)
+  SpawnCombinedResult.new(pid, rfd)
+end
+
+def spawn_combined_pipe(
+  prog: String,
+  argv: Array[String],
+  envp_arr: Array[String],
+  cwd: String,
+  set_pgid: Bool
+) -> SpawnCombinedResult?
+  spawn_combined_pipe_managed(prog, argv, envp_arr, cwd, set_pgid, 0)
+end
+
+struct CapturedProc
+  exit_code: I32
+  output: String
+end
+
+def run_capture_combined(prog: String, argv: Array[String], envp_arr: Array[String], cwd: String) -> CapturedProc?
+  sp = spawn_combined_pipe(prog, argv, envp_arr, cwd, false)
+  if sp == nil
+    return nil
+  end
+  out = Array[U8].new()
+  buf = Heap.alloc_slice[U8](8192)
+  defer Heap.free_slice(buf)
+  while true
+    n = c_read(sp.read_fd, buf.ptr, 8192)
+    if n <= 0
+      break
+    end
+    k: I64 = 0
+    while k < n
+      out.push(buf[k.to_usize])
+      k += 1
+    end
+  end
+  _ = c_close(sp.read_fd)
+  rc = waitpid_blocking(sp.pid) ?? 127
+  CapturedProc.new(rc, out.as_slice.to_string)
+end
+
+def run_capture_stdout(prog: String, argv: Array[String], envp_arr: Array[String], cwd: String, stderr_fd: I32) -> CapturedProc?
+  fds = StaticArray[I32, 2].zero()
+  if c_pipe(fds.as_slice.ptr) != 0
+    return nil
+  end
+  rfd = fds[0]
+  wfd = fds[1]
+  pid = c_fork()
+  if pid < 0
+    _ = c_close(rfd)
+    _ = c_close(wfd)
+    return nil
+  end
+  if pid == 0
+    _ = c_close(rfd)
+    exec_child_raw(prog, argv, envp_arr, cwd, false, 0, 0, wfd, stderr_fd)
+  end
+  _ = c_close(wfd)
+  out = Array[U8].new()
+  buf = Heap.alloc_slice[U8](8192)
+  defer Heap.free_slice(buf)
+  while true
+    n = c_read(rfd, buf.ptr, 8192)
+    if n <= 0
+      break
+    end
+    k: I64 = 0
+    while k < n
+      out.push(buf[k.to_usize])
+      k += 1
+    end
+  end
+  _ = c_close(rfd)
+  rc = waitpid_blocking(pid) ?? 127
+  CapturedProc.new(rc, out.as_slice.to_string)
+end
+
+def resolve_in_path(env_map: StrMap, prog: String) -> String
+  if str.contains(prog, "/")
+    if access_path(prog, x_ok) and !fs.is_dir(prog)
+      return prog
+    end
+    return ""
+  end
+  path_env = env_map.get("PATH") ?? ""
+  if path_env.len == 0
+    return ""
+  end
+  dirs = str.split(path_env, ':')
+  i: Usize = 0
+  while i < dirs.len
+    d = dirs[i]
+    if d.len > 0
+      cand = "#{d}/#{prog}"
+      if access_path(cand, x_ok) and !fs.is_dir(cand)
+        return cand
+      end
+    end
+    i += 1
+  end
+  ""
+end
+
+def monotonic_sec() -> F64
+  time.monotonic_ns().to_f64 / 1000000000.0
+end

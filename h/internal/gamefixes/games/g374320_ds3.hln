@@ -1,0 +1,13 @@
+# SPDX-License-Identifier: Apache-2.0
+# Copyright (c) 2026 buntatoes
+#
+# Tier 3 Isolated Pisco Launcher Profile: DARK SOULS III (Steam AppID 374320).
+
+import "internal/gamefixes/types" as t
+
+const appid: String = "374320"
+const name: String = "DARK SOULS III"
+
+def profile() -> GameFixProfile
+  t.make_game_profile(appid, name, EngineKind.generic, GameStatus.in_progress)
+end

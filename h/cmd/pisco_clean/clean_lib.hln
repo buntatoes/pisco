@@ -1,0 +1,538 @@
+# SPDX-License-Identifier: Apache-2.0
+# Copyright (c) 2026 buntatoes
+#
+# Safe disk usage auditor and cleanup utility for the Pisco / Vodka / Bitters stack.
+#
+# Defaults to dry-run (read-only audit). Pass --apply to delete selected
+# regenerable caches, temp artifacts, and stale logs. Never touches git source
+# files, Steam game installs, user saves, or deployed compatibility tools.
+
+import "std/fs" as fs
+import "std/path" as path
+import "std/result"
+import "std/str" as str
+import "internal/posix" as posix
+import "internal/fsutil" as fsutil
+
+extern "C" def c_snprintf(buf: Ptr[U8], n: Usize, fmt: Ptr[U8], ...) -> I32 = "snprintf"
+extern "C" def c_truncate(p: Ptr[U8], length: I64) -> I32 = "truncate"
+extern "C" def hl_eputs(msg: Ptr[U8]) -> Void = "hl_eputs"
+
+class CleanItem
+  category: String
+  path: String
+  bytes: I64
+  truncate: Bool
+
+  def initialize(@category: String, @path: String, @bytes: I64, @truncate: Bool) -> Void
+  end
+end
+
+class CleanOptions
+  apply: Bool
+  projects_dir: String
+  include_build_outputs: Bool
+  include_zig_global: Bool
+  include_go_cache: Bool
+  include_v_cache: Bool
+  include_steam_logs: Bool
+  include_legacy_py: Bool
+  all_safe: Bool
+  show_help: Bool
+
+  def initialize(@projects_dir: String) -> Void
+    @apply = false
+    @include_build_outputs = false
+    @include_zig_global = false
+    @include_go_cache = false
+    @include_v_cache = false
+    @include_steam_logs = false
+    @include_legacy_py = false
+    @all_safe = false
+    @show_help = false
+  end
+end
+
+class CatTotal
+  category: String
+  bytes: I64
+
+  def initialize(@category: String, @bytes: I64) -> Void
+  end
+end
+
+def dir_size(p: String) -> I64
+  st = posix.lstat_path(p)
+  if st == nil
+    return 0
+  end
+  if !st.is_dir()
+    return st.size
+  end
+  total: I64 = 0
+  match fs.list_names(p)
+  when .err(_)
+    return 0
+  when .ok(entries)
+    i: Usize = 0
+    while i < entries.len
+      child = path.join(p, entries[i])
+      cst = posix.lstat_path(child)
+      if cst != nil
+        if cst.is_dir()
+          total += dir_size(child)
+        elsif cst.is_reg()
+          total += cst.size
+        end
+      end
+      i += 1
+    end
+  end
+  total
+end
+
+def format_f64_1(val: F64, suffix: String) -> String
+  buf: StaticArray[U8, 64] = StaticArray[U8, 64].zero()
+  n = c_snprintf(buf.as_slice.ptr, 64, "%.1f", val)
+  if n <= 0
+    return "0.0#{suffix}"
+  end
+  num_s = buf.as_slice.slice(0, n.to_usize).to_string
+  "#{num_s}#{suffix}"
+end
+
+def format_f64_2(val: F64, suffix: String) -> String
+  buf: StaticArray[U8, 64] = StaticArray[U8, 64].zero()
+  n = c_snprintf(buf.as_slice.ptr, 64, "%.2f", val)
+  if n <= 0
+    return "0.00#{suffix}"
+  end
+  num_s = buf.as_slice.slice(0, n.to_usize).to_string
+  "#{num_s}#{suffix}"
+end
+
+def human_bytes(b: I64) -> String
+  kb: I64 = 1024
+  mb: I64 = 1048576
+  gb: I64 = 1073741824
+  if b >= gb
+    return format_f64_2(b.to_f64 / gb.to_f64, " GiB")
+  end
+  if b >= mb
+    return format_f64_1(b.to_f64 / mb.to_f64, " MiB")
+  end
+  if b >= kb
+    return format_f64_1(b.to_f64 / kb.to_f64, " KiB")
+  end
+  "#{b} B"
+end
+
+class Collector
+  items: Array[CleanItem]
+  seen: Array[String]
+
+  def initialize() -> Void
+    @items = Array[CleanItem].new()
+    @seen = Array[String].new()
+  end
+
+  def has_seen(p: String) -> Bool
+    i: Usize = 0
+    while i < @seen.len
+      if @seen[i] == p
+        return true
+      end
+      i += 1
+    end
+    false
+  end
+
+  def add(cat: String, raw_path: String, trunc: Bool) -> Void
+    p = fsutil.clean_path(raw_path)
+    if self.has_seen(p)
+      return
+    end
+    st = posix.lstat_path(p)
+    if st == nil
+      return
+    end
+    sz = dir_size(p)
+    if sz == 0 and !st.is_dir()
+      return
+    end
+    @seen.push(p)
+    @items.push(CleanItem.new(cat, p, sz, trunc))
+  end
+
+  def add_glob(cat: String, dir_p: String, pattern: String, trunc: Bool) -> Void
+    match fs.list_names(dir_p)
+    when .err(_)
+      return
+    when .ok(entries)
+      i: Usize = 0
+      while i < entries.len
+        name = entries[i]
+        if fsutil.fnmatch(name, pattern)
+          self.add(cat, path.join(dir_p, name), trunc)
+        end
+        i += 1
+      end
+    end
+  end
+end
+
+def sort_clean_items(items: Array[CleanItem]) -> Void
+  i: Usize = 1
+  while i < items.len
+    cur = items[i]
+    j = i
+    while j > 0
+      prev = items[j - 1]
+      swap_needed = prev.bytes < cur.bytes or (prev.bytes == cur.bytes and fsutil.str_less(cur.path, prev.path))
+      if !swap_needed
+        break
+      end
+      items[j] = prev
+      j -= 1
+    end
+    items[j] = cur
+    i += 1
+  end
+end
+
+def collect_targets(
+  projects_dir: String,
+  home_dir: String,
+  include_build_outputs: Bool,
+  include_zig_global: Bool,
+  include_go_cache: Bool,
+  include_v_cache: Bool,
+  include_steam_logs: Bool,
+  include_legacy_py: Bool
+) -> Array[CleanItem]
+  c = Collector.new()
+
+  # 1. Pisco / Vodka / Bitters temp artifacts in /tmp
+  tmp_pats = ["pisco-*", "pisco_*", "vodka-*", "vodka_*", "bitters-*", "bitters_*", "pisco_test_*"]
+  ti: Usize = 0
+  while ti < tmp_pats.len
+    c.add_glob("tmp", "/tmp", tmp_pats[ti], false)
+    ti += 1
+  end
+
+  # 2. Per-repo regenerable Zig caches (.zig-cache) and optional build outputs
+  repo_names = ["pisco", "vodka", "bitters", "tonic", "coupe", "potato", "tumbler"]
+  ri: Usize = 0
+  while ri < repo_names.len
+    rdir = path.join(projects_dir, repo_names[ri])
+    if fsutil.is_dir(rdir)
+      c.add("zig-cache", path.join(rdir, ".zig-cache"), false)
+      match fs.list_names(rdir)
+      when .ok(entries)
+        ei: Usize = 0
+        while ei < entries.len
+          ent = entries[ei]
+          if !str.starts_with(ent, ".")
+            sub = path.join(rdir, ent)
+            if fsutil.is_dir(sub)
+              c.add("zig-cache", path.join(sub, ".zig-cache"), false)
+            end
+          end
+          ei += 1
+        end
+      when .err(_)
+      end
+
+      if include_build_outputs
+        c.add("build-out", path.join(rdir, "zig-out"), false)
+        c.add("build-out", path.join(rdir, "obj"), false)
+        c.add("build-out", path.join(rdir, "dist"), false)
+        match fs.list_names(rdir)
+        when .ok(entries2)
+          ei2: Usize = 0
+          while ei2 < entries2.len
+            ent2 = entries2[ei2]
+            if !str.starts_with(ent2, ".")
+              sub2 = path.join(rdir, ent2)
+              if fsutil.is_dir(sub2)
+                c.add("build-out", path.join(sub2, "zig-out"), false)
+              end
+            end
+            ei2 += 1
+          end
+        when .err(_)
+        end
+        c.add_glob("build-out", path.join(rdir, "build"), "release-*", false)
+      end
+    end
+    ri += 1
+  end
+
+  # 3. Stale diagnostic logs in $HOME (steam-*.log, *.gc.log)
+  c.add_glob("diag-logs", home_dir, "steam-*.log", false)
+  c.add_glob("diag-logs", home_dir, "*.gc.log", false)
+
+  # 4. Optional legacy Python regression script replaced by pisco-regress
+  if include_legacy_py
+    c.add("legacy-script", path.join(projects_dir, "check_pisco_regressions.py"), false)
+  end
+
+  # 5. Optional global Zig compiler cache (~/.cache/zig)
+  if include_zig_global
+    c.add("zig-global", path.join(path.join(home_dir, ".cache"), "zig"), false)
+  end
+
+  # 6. Optional global Go build cache (~/.cache/go-build)
+  if include_go_cache
+    c.add("go-cache", path.join(path.join(home_dir, ".cache"), "go-build"), false)
+  end
+
+  # 7. Optional global V build cache (~/.cache/v)
+  if include_v_cache
+    c.add("v-cache", path.join(path.join(home_dir, ".cache"), "v"), false)
+  end
+
+  # 8. Optional oversized Steam console logs (> 10 MiB)
+  if include_steam_logs
+    log_dir = path.join(path.join(path.join(path.join(home_dir, ".local"), "share"), "Steam"), "logs")
+    match fs.list_names(log_dir)
+    when .ok(lents)
+      li: Usize = 0
+      while li < lents.len
+        lp = path.join(log_dir, lents[li])
+        lst = posix.stat_path(lp)
+        if lst != nil and !lst.is_dir() and lst.size > 10485760
+          c.add("steam-logs", lp, true)
+        end
+        li += 1
+      end
+    when .err(_)
+    end
+  end
+
+  sort_clean_items(c.items)
+  c.items
+end
+
+def pad_right(s: String, width: Usize) -> String
+  if s.len >= width
+    return s
+  end
+  s + str.repeat(" ", (width - s.len).to_i64)
+end
+
+def pad_left(s: String, width: Usize) -> String
+  if s.len >= width
+    return s
+  end
+  str.repeat(" ", (width - s.len).to_i64) + s
+end
+
+def print_usage() -> Void
+  hl_eputs("Usage of pisco-clean:")
+  hl_eputs("  --all-safe                  Enable all safe regenerable caches (build outputs, global zig/go/v caches, oversized steam logs)")
+  hl_eputs("  --apply                     Actually delete/truncate selected items (default is dry-run)")
+  hl_eputs("  --include-build-outputs     Also clean repo zig-out/, obj/, and dist/ directories")
+  hl_eputs("  --include-go-cache          Also clean ~/.cache/go-build")
+  hl_eputs("  --include-legacy-py         Remove superseded check_pisco_regressions.py script")
+  hl_eputs("  --include-steam-logs        Truncate Steam logs larger than 10 MiB")
+  hl_eputs("  --include-v-cache           Also clean ~/.cache/v")
+  hl_eputs("  --include-zig-global-cache  Also clean ~/.cache/zig")
+  hl_eputs("  --projects-dir string       Parent directory containing Pisco stack repos")
+end
+
+def parse_bool_flag(has_val: Bool, val: String) -> Bool
+  if !has_val
+    return true
+  end
+  val == "true" or val == "1"
+end
+
+def parse_args(args: Array[String], default_projects: String) -> Result[CleanOptions, String]
+  opts = CleanOptions.new(default_projects)
+  i: Usize = 0
+  while i < args.len
+    raw = args[i]
+    if raw == "-h" or raw == "--help"
+      opts.show_help = true
+      return Result[CleanOptions, String].ok(opts)
+    end
+    if !str.starts_with(raw, "-") or raw == "-"
+      i += 1
+      next
+    end
+    trimmed = raw.slice(1, raw.len).to_string
+    if str.starts_with(raw, "--")
+      trimmed = raw.slice(2, raw.len).to_string
+    end
+    name = trimmed
+    has_val = false
+    val = ""
+    eq_idx = str.index_of(trimmed, "=")
+    if eq_idx != nil
+      name = trimmed.slice(0, eq_idx).to_string
+      val = trimmed.slice(eq_idx + 1, trimmed.len).to_string
+      has_val = true
+    end
+
+    if name == "apply"
+      opts.apply = parse_bool_flag(has_val, val)
+    elsif name == "include-build-outputs"
+      opts.include_build_outputs = parse_bool_flag(has_val, val)
+    elsif name == "include-zig-global-cache"
+      opts.include_zig_global = parse_bool_flag(has_val, val)
+    elsif name == "include-go-cache"
+      opts.include_go_cache = parse_bool_flag(has_val, val)
+    elsif name == "include-v-cache"
+      opts.include_v_cache = parse_bool_flag(has_val, val)
+    elsif name == "include-steam-logs"
+      opts.include_steam_logs = parse_bool_flag(has_val, val)
+    elsif name == "include-legacy-py"
+      opts.include_legacy_py = parse_bool_flag(has_val, val)
+    elsif name == "all-safe"
+      opts.all_safe = parse_bool_flag(has_val, val)
+    elsif name == "projects-dir"
+      if has_val
+        opts.projects_dir = val
+      else
+        if i + 1 >= args.len
+          return Result[CleanOptions, String].err("flag needs an argument: -#{name}")
+        end
+        i += 1
+        opts.projects_dir = args[i]
+      end
+    else
+      return Result[CleanOptions, String].err("flag provided but not defined: -#{name}")
+    end
+    i += 1
+  end
+  Result[CleanOptions, String].ok(opts)
+end
+
+def truncate_file(p: String, sz: I64) -> Bool
+  c_truncate(p.cstr, sz) == 0
+end
+
+def remove_target(p: String) -> Bool
+  st = posix.lstat_path(p)
+  if st == nil
+    return true
+  end
+  if st.is_dir()
+    return fs.remove_all(p)
+  end
+  fs.remove(p)
+end
+
+def add_cat_total(totals: Array[CatTotal], cat: String, bytes: I64) -> Void
+  i: Usize = 0
+  while i < totals.len
+    if totals[i].category == cat
+      totals[i].bytes += bytes
+      return
+    end
+    i += 1
+  end
+  totals.push(CatTotal.new(cat, bytes))
+end
+
+def sort_cat_totals(totals: Array[CatTotal]) -> Void
+  i: Usize = 1
+  while i < totals.len
+    cur = totals[i]
+    j = i
+    while j > 0 and fsutil.str_less(cur.category, totals[j - 1].category)
+      totals[j] = totals[j - 1]
+      j -= 1
+    end
+    totals[j] = cur
+    i += 1
+  end
+end
+
+def run_clean(cli_args: Array[String], home_dir: String) -> I32
+  default_projects = path.join(home_dir, "Projects")
+  match parse_args(cli_args, default_projects)
+  when .err(e)
+    hl_eputs(e.cstr)
+    print_usage()
+    return 2
+  when .ok(opts)
+    if opts.show_help
+      print_usage()
+      return 0
+    end
+    if opts.all_safe
+      opts.include_build_outputs = true
+      opts.include_zig_global = true
+      opts.include_go_cache = true
+      opts.include_v_cache = true
+      opts.include_steam_logs = true
+    end
+
+    items = collect_targets(
+      opts.projects_dir,
+      home_dir,
+      opts.include_build_outputs,
+      opts.include_zig_global,
+      opts.include_go_cache,
+      opts.include_v_cache,
+      opts.include_steam_logs,
+      opts.include_legacy_py
+    )
+
+    mode = "DRY-RUN"
+    if opts.apply
+      mode = "APPLY"
+    end
+    puts("pisco-clean [#{mode}]")
+    if items.len == 0
+      puts("Nothing to clean.")
+      return 0
+    end
+
+    total_bytes: I64 = 0
+    cat_totals = Array[CatTotal].new()
+    i: Usize = 0
+    while i < items.len
+      it = items[i]
+      total_bytes += it.bytes
+      add_cat_total(cat_totals, it.category, it.bytes)
+      action = "REMOVE"
+      if it.truncate
+        action = "TRUNC "
+      end
+      ok = true
+      if opts.apply
+        if it.truncate
+          ok = truncate_file(it.path, 0)
+        else
+          ok = remove_target(it.path)
+        end
+      end
+      if !ok
+        puts("  [ERR ] #{pad_right(it.category, 12)} #{pad_left(human_bytes(it.bytes), 10)}  #{it.path}")
+      else
+        puts("  [#{action}] #{pad_right(it.category, 12)} #{pad_left(human_bytes(it.bytes), 10)}  #{it.path}")
+      end
+      i += 1
+    end
+
+    puts("\nBreakdown by category:")
+    sort_cat_totals(cat_totals)
+    ci: Usize = 0
+    while ci < cat_totals.len
+      ct = cat_totals[ci]
+      puts("  #{pad_right(ct.category, 14)} #{pad_left(human_bytes(ct.bytes), 10)}")
+      ci += 1
+    end
+
+    if opts.apply
+      puts("\nReclaimed: #{human_bytes(total_bytes)} across #{items.len} items.")
+    else
+      puts("\nReclaimable: #{human_bytes(total_bytes)} across #{items.len} items. Re-run with --apply to clean.")
+    end
+    return 0
+  end
+  0
+end

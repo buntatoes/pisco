@@ -37,3 +37,11 @@ Inspect `steam-$APPID.log` for the `steam-runtime-launch-client` bus command (or
   echo "%command%" | sed 's/pisco waitforexitandrun .*/pisco waitforexitandrun vodkacfg/' | sh
   ```
 - **Pressure-Vessel shell:** Set `PRESSURE_VESSEL_SHELL=instead %command%` to open a shell where `$@` holds the original launch command, then run `"$HOME/.steam/root/compatibilitytools.d/Pisco/pisco" waitforexitandrun vodkacfg`.
+
+## Crash & Trace Log Triage (Dev-Only)
+
+Summarize large `PISCO_LOG=1` / `BITTERS_TRACE=1` logs (SEH faults, unresolved imports, DXBC/SPIR-V/Vulkan errors, frame progress, and pre-crash context) with the optional F# script (requires `.NET SDK`):
+
+```bash
+dotnet fsi tools/pisco-triage.fsx ~/steam-$APPID.log
+```

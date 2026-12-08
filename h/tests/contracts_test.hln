@@ -1,0 +1,168 @@
+# SPDX-License-Identifier: Apache-2.0
+# Copyright (c) 2026 buntatoes
+#
+# Behavioral regression contract suite for Pisco's 3-tier launcher profile isolation.
+
+import "std/test" as t
+import "std/map" as map
+import "internal/distro" as distro
+import "internal/gamefixes/gamefixes" as gamefixes
+import "internal/gamefixes/types" as gft
+import "internal/gpu_vendors" as gpu
+import "internal/launcher" as launcher
+
+def test_contract_appid_isolation_and_frozen_metadata() -> Void
+  env_map = StrMap.new()
+  env_map.set("USER_CUSTOM_FLAG", "preserve_me")
+  gamefixes.apply_env_defaults("2784470", env_map)
+  t.assert_eq_str(env_map.get("USER_CUSTOM_FLAG") ?? "", "preserve_me", "user flag preserved")
+  t.assert_eq_str(env_map.get("PISCO_ENGINE") ?? "", "unity", "9 Kings PISCO_ENGINE=unity")
+  t.assert_eq_i64(env_map.len().to_i64, 2, "9 Kings env len 2")
+
+  env_override = StrMap.new()
+  env_override.set("PISCO_ENGINE", "generic")
+  gamefixes.apply_env_defaults("548430", env_override)
+  t.assert_eq_str(env_override.get("PISCO_ENGINE") ?? "", "generic", "explicit PISCO_ENGINE preserved")
+
+  env_drg = StrMap.new()
+  gamefixes.apply_env_defaults("548430", env_drg)
+  t.assert_eq_str(env_drg.get("PISCO_ENGINE") ?? "", "ue4", "DRG PISCO_ENGINE=ue4")
+
+  env_bal = StrMap.new()
+  gamefixes.apply_env_defaults("2379780", env_bal)
+  t.assert_eq_str(env_bal.get("PISCO_ENGINE") ?? "", "sdl_love", "Balatro PISCO_ENGINE=sdl_love")
+
+  compat = StrMap.new()
+  gamefixes.apply_compat_flags("2784470", compat)
+  t.assert_eq_i64(compat.len().to_i64, 0, "9 Kings zero compat flags")
+
+  k9 = gamefixes.resolve_for_appid("2784470")
+  t.assert_eq_str(k9.name, "9 Kings", "9 Kings name")
+  t.assert(k9.status == GameStatus.playable, "9 Kings playable")
+  t.assert(k9.engine == EngineKind.unity, "9 Kings engine unity")
+  t.assert_eq_str(gamefixes.resolve_engine_for_appid("2784470").name, "Unity", "9 Kings engine name")
+
+  bal = gamefixes.resolve_for_appid("2379780")
+  t.assert_eq_str(bal.name, "Balatro", "Balatro name")
+  t.assert(bal.engine == EngineKind.sdl_love, "Balatro engine sdl_love")
+  t.assert_eq_str(gamefixes.resolve_engine_for_appid("2379780").name, "SDL2 / LOVE2D", "Balatro engine name")
+
+  drg = gamefixes.resolve_for_appid("548430")
+  t.assert_eq_str(drg.name, "Deep Rock Galactic", "DRG name")
+  t.assert(drg.engine == EngineKind.ue4, "DRG engine ue4")
+  t.assert_eq_str(gamefixes.resolve_engine_for_appid("548430").name, "Unreal Engine 4", "DRG engine name")
+
+  phas = gamefixes.resolve_for_appid("739630")
+  t.assert_eq_str(phas.name, "Phasmophobia", "Phasmophobia name")
+  t.assert(phas.engine == EngineKind.unity, "Phasmophobia engine unity")
+end
+
+def make_desc(vid: U32, did: U32, drv: KernelDriver, vram: U64, rebar: Bool, boot_vga: Bool, is_3d: Bool) -> Descriptor
+  g = gpu.classify_pci_ids(vid, did)
+  Descriptor.new(g.vendor_id, g.device_id, g.vendor, g.tier, g.pascal_floor_met, g.rtx2000_floor_met, g.is_discrete_hint, drv, vram, rebar, boot_vga, is_3d)
+end
+
+def single_topo(g: Descriptor) -> SystemTopology
+  SystemTopology.new(g, g, true, false, HybridMode.none)
+end
+
+def test_contract_cross_vendor_and_distro_env_matrix() -> Void
+  registered_appids = ["2379780", "739630", "548430", "2784470"]
+  gib: U64 = 1073741824
+
+  amd_radv = make_desc(gpu.pci_vendor_amd, 0x744C, KernelDriver.amdgpu, 20 * gib, true, false, false)
+  nv_prop = make_desc(gpu.pci_vendor_nvidia, 0x2684, KernelDriver.nvidia, 24 * gib, true, false, false)
+  nv_nvk = make_desc(gpu.pci_vendor_nvidia, 0x2684, KernelDriver.nouveau, 24 * gib, true, false, false)
+  arc_rebar = make_desc(gpu.pci_vendor_intel, 0xE20B, KernelDriver.xe, 12 * gib, true, false, false)
+  intel_igpu = make_desc(gpu.pci_vendor_intel, 0x7D55, KernelDriver.i915, 0, false, true, false)
+  optimus_dgpu = make_desc(gpu.pci_vendor_nvidia, 0x2860, KernelDriver.nvidia, 8 * gib, true, false, true)
+
+  optimus_topo = gpu.analyze_topology([intel_igpu, optimus_dgpu])
+  hybrid_arc_topo = gpu.analyze_topology([intel_igpu, arc_rebar])
+  t.assert(optimus_topo != nil and hybrid_arc_topo != nil, "hybrid topologies analyzed")
+  if optimus_topo == nil or hybrid_arc_topo == nil
+    return
+  end
+
+  topos = [
+    single_topo(amd_radv),
+    single_topo(nv_prop),
+    single_topo(nv_nvk),
+    single_topo(arc_rebar),
+    single_topo(intel_igpu),
+    optimus_topo,
+    hybrid_arc_topo
+  ]
+
+  distro_raws = [
+    "ID=manjaro\nID_LIKE=arch\n",
+    "ID=pop\nID_LIKE=\"ubuntu debian\"\n",
+    "ID=fedora\n",
+    "ID=opensuse-tumbleweed\nID_LIKE=suse\n",
+    "ID=solus\n"
+  ]
+  distro_stateless = [false, false, false, false, true]
+  distro_wants = [Family.arch, Family.debian, Family.fedora, Family.opensuse, Family.solus]
+
+  di: Usize = 0
+  while di < distro_raws.len
+    dinfo = distro.parse_os_release(distro_raws[di], distro_stateless[di])
+    t.assert(dinfo.family == distro_wants[di], "distro family match")
+    t.assert(dinfo.lib64_dirs().len > 0 and dinfo.vulkan_icd_dirs().len > 0, "distro dirs non-empty")
+    ai: Usize = 0
+    while ai < registered_appids.len
+      appid = registered_appids[ai]
+      ti: Usize = 0
+      while ti < topos.len
+        topo = topos[ti]
+        env_map = StrMap.new()
+        plan = gpu.apply_env_defaults_for_topology(env_map, topo)
+        gamefixes.apply_env_defaults(appid, env_map)
+        launcher.forward_bitters_fps_limit(env_map)
+
+        t.assert(!plan.warn_legacy_gpu, "no legacy GPU warning")
+        t.assert(!env_map.has("ANV_DEBUG"), "ANV_DEBUG never forced")
+        t.assert(!env_map.has("MESA_VK_WSI_PRESENT_MODE"), "MESA_VK_WSI_PRESENT_MODE never forced")
+
+        expect_gbm = (topo.primary.vendor == Vendor.nvidia and topo.primary.kernel_driver == KernelDriver.nvidia and !topo.is_hybrid)
+        gbm = env_map.get("GBM_BACKEND") ?? ""
+        if expect_gbm
+          t.assert_eq_str(gbm, "nvidia-drm", "GBM_BACKEND=nvidia-drm")
+        else
+          t.assert_eq_str(gbm, "", "GBM_BACKEND empty on non-proprietary/hybrid")
+        end
+        ti += 1
+      end
+      ai += 1
+    end
+    di += 1
+  end
+end
+
+def test_contract_user_fps_and_override_precedence() -> Void
+  gib: U64 = 1073741824
+  rtx = make_desc(gpu.pci_vendor_nvidia, 0x2684, KernelDriver.nvidia, 24 * gib, true, false, false)
+  appids = ["2379780", "739630", "548430", "2784470"]
+  i: Usize = 0
+  while i < appids.len
+    appid = appids[i]
+    env_map = StrMap.new()
+    env_map.set("PISCO_FPS_LIMIT", "120")
+    env_map.set("GBM_BACKEND", "user-custom-gbm")
+    env_map.set("__GL_GSYNC_ALLOWED", "0")
+    _ = gpu.apply_env_defaults(env_map, rtx)
+    gamefixes.apply_env_defaults(appid, env_map)
+    launcher.forward_bitters_fps_limit(env_map)
+
+    t.assert_eq_str(env_map.get("BITTERS_MAX_FPS") ?? "", "120", "BITTERS_MAX_FPS=120")
+    t.assert_eq_str(env_map.get("GBM_BACKEND") ?? "", "user-custom-gbm", "custom GBM preserved")
+    t.assert_eq_str(env_map.get("__GL_GSYNC_ALLOWED") ?? "", "0", "GSYNC override preserved")
+
+    env2 = StrMap.new()
+    env2.set("PISCO_FPS_LIMIT", "144")
+    env2.set("BITTERS_MAX_FPS", "60")
+    launcher.forward_bitters_fps_limit(env2)
+    t.assert_eq_str(env2.get("BITTERS_MAX_FPS") ?? "", "60", "explicit BITTERS_MAX_FPS preserved")
+    i += 1
+  end
+end

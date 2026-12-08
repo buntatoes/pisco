@@ -1,0 +1,416 @@
+# SPDX-License-Identifier: Apache-2.0
+# Copyright (c) 2026 buntatoes
+#
+# Distro-agnostic Linux host layout detection for Pisco across Arch/Manjaro,
+# Debian/Ubuntu/Pop!_OS, Fedora, openSUSE, and standalone stateless Solus Linux.
+
+import "std/fs" as fs
+import "std/map" as map
+import "std/str" as str
+import "internal/fsutil" as fsutil
+
+enum Family
+  other
+  arch
+  debian
+  fedora
+  opensuse
+  solus
+end
+
+def family_name(f: Family) -> String
+  match f
+  when .arch
+    "arch"
+  when .debian
+    "debian"
+  when .fedora
+    "fedora"
+  when .opensuse
+    "opensuse"
+  when .solus
+    "solus"
+  else
+    "other"
+  end
+end
+
+def default_os_release_paths() -> Array[String]
+  [
+    "/etc/os-release",
+    "/usr/lib/os-release",
+    "/usr/share/defaults/etc/os-release"
+  ]
+end
+
+def arch_lib64_dirs() -> Array[String]
+  ["/usr/lib", "/usr/lib64"]
+end
+
+def arch_lib32_dirs() -> Array[String]
+  ["/usr/lib32"]
+end
+
+def arch_vulkan_icd_dirs() -> Array[String]
+  ["/usr/share/vulkan/icd.d", "/etc/vulkan/icd.d"]
+end
+
+def arch_nvidia_wine_dirs() -> Array[String]
+  ["/usr/lib/nvidia/wine", "/usr/lib/nvidia"]
+end
+
+def debian_lib64_dirs() -> Array[String]
+  ["/usr/lib/x86_64-linux-gnu", "/usr/lib64", "/usr/lib"]
+end
+
+def debian_lib32_dirs() -> Array[String]
+  ["/usr/lib/i386-linux-gnu", "/usr/lib32"]
+end
+
+def debian_vulkan_icd_dirs() -> Array[String]
+  ["/etc/vulkan/icd.d", "/usr/share/vulkan/icd.d"]
+end
+
+def debian_nvidia_wine_dirs() -> Array[String]
+  [
+    "/usr/lib/x86_64-linux-gnu/nvidia/wine",
+    "/usr/lib/x86_64-linux-gnu/nvidia",
+    "/usr/lib/x86_64-linux-gnu/nvidia/current"
+  ]
+end
+
+def fedora_lib64_dirs() -> Array[String]
+  ["/usr/lib64", "/usr/lib"]
+end
+
+def fedora_lib32_dirs() -> Array[String]
+  ["/usr/lib", "/usr/lib32"]
+end
+
+def fedora_vulkan_icd_dirs() -> Array[String]
+  ["/usr/share/vulkan/icd.d", "/etc/vulkan/icd.d"]
+end
+
+def fedora_nvidia_wine_dirs() -> Array[String]
+  ["/usr/lib64/nvidia/wine", "/usr/lib64/nvidia", "/usr/lib/nvidia/wine"]
+end
+
+def opensuse_lib64_dirs() -> Array[String]
+  ["/usr/lib64", "/usr/lib"]
+end
+
+def opensuse_lib32_dirs() -> Array[String]
+  ["/usr/lib", "/usr/lib32"]
+end
+
+def opensuse_vulkan_icd_dirs() -> Array[String]
+  ["/usr/share/vulkan/icd.d", "/etc/vulkan/icd.d"]
+end
+
+def opensuse_nvidia_wine_dirs() -> Array[String]
+  ["/usr/lib64/nvidia/wine", "/usr/lib64/nvidia", "/usr/lib/nvidia/wine"]
+end
+
+def solus_lib64_dirs() -> Array[String]
+  ["/usr/lib64", "/usr/lib"]
+end
+
+def solus_lib32_dirs() -> Array[String]
+  ["/usr/lib32"]
+end
+
+def solus_vulkan_icd_dirs() -> Array[String]
+  [
+    "/usr/share/defaults/etc/vulkan/icd.d",
+    "/usr/lib64/vulkan/icd.d",
+    "/usr/lib32/vulkan/icd.d",
+    "/usr/share/vulkan/icd.d",
+    "/etc/vulkan/icd.d"
+  ]
+end
+
+def solus_nvidia_wine_dirs() -> Array[String]
+  ["/usr/lib64/nvidia/wine", "/usr/lib64/nvidia", "/usr/lib/nvidia/wine"]
+end
+
+def all_vulkan_icd_dirs() -> Array[String]
+  [
+    "/usr/share/vulkan/icd.d",
+    "/etc/vulkan/icd.d",
+    "/usr/share/defaults/etc/vulkan/icd.d",
+    "/usr/lib64/vulkan/icd.d",
+    "/usr/lib32/vulkan/icd.d"
+  ]
+end
+
+def all_nvidia_icd_paths() -> Array[String]
+  [
+    "/usr/share/vulkan/icd.d/nvidia_icd.json",
+    "/etc/vulkan/icd.d/nvidia_icd.json",
+    "/usr/share/defaults/etc/vulkan/icd.d/nvidia_icd.json",
+    "/usr/lib64/vulkan/icd.d/nvidia_icd.json",
+    "/usr/lib32/vulkan/icd.d/nvidia_icd.json"
+  ]
+end
+
+def all_nvidia_wine_dirs() -> Array[String]
+  [
+    "/usr/lib/nvidia/wine",
+    "/usr/lib/nvidia",
+    "/usr/lib/x86_64-linux-gnu/nvidia/wine",
+    "/usr/lib/x86_64-linux-gnu/nvidia",
+    "/usr/lib/x86_64-linux-gnu/nvidia/current",
+    "/usr/lib64/nvidia/wine",
+    "/usr/lib64/nvidia"
+  ]
+end
+
+def all_lib64_dirs() -> Array[String]
+  ["/usr/lib64", "/usr/lib/x86_64-linux-gnu", "/usr/lib"]
+end
+
+def all_lib32_dirs() -> Array[String]
+  ["/usr/lib32", "/usr/lib/i386-linux-gnu"]
+end
+
+def solus_lsi_markers() -> Array[String]
+  [
+    "/usr/bin/lsi-steam",
+    "/usr/lib64/liblsi-redirect.so",
+    "/usr/lib32/liblsi-redirect.so"
+  ]
+end
+
+struct Info
+  family: Family
+  id_val: String
+  pretty_val: String
+  is_stateless: Bool
+
+  def id() -> String
+    if @id_val.len > 0
+      return @id_val
+    end
+    "linux"
+  end
+
+  def pretty_name() -> String
+    if @pretty_val.len > 0
+      return @pretty_val
+    end
+    self.id()
+  end
+
+  def lib64_dirs() -> Array[String]
+    match @family
+    when .arch
+      arch_lib64_dirs()
+    when .debian
+      debian_lib64_dirs()
+    when .fedora
+      fedora_lib64_dirs()
+    when .opensuse
+      opensuse_lib64_dirs()
+    when .solus
+      solus_lib64_dirs()
+    else
+      all_lib64_dirs()
+    end
+  end
+
+  def lib32_dirs() -> Array[String]
+    match @family
+    when .arch
+      arch_lib32_dirs()
+    when .debian
+      debian_lib32_dirs()
+    when .fedora
+      fedora_lib32_dirs()
+    when .opensuse
+      opensuse_lib32_dirs()
+    when .solus
+      solus_lib32_dirs()
+    else
+      all_lib32_dirs()
+    end
+  end
+
+  def vulkan_icd_dirs() -> Array[String]
+    match @family
+    when .arch
+      arch_vulkan_icd_dirs()
+    when .debian
+      debian_vulkan_icd_dirs()
+    when .fedora
+      fedora_vulkan_icd_dirs()
+    when .opensuse
+      opensuse_vulkan_icd_dirs()
+    when .solus
+      solus_vulkan_icd_dirs()
+    else
+      all_vulkan_icd_dirs()
+    end
+  end
+
+  def nvidia_wine_dirs() -> Array[String]
+    match @family
+    when .arch
+      arch_nvidia_wine_dirs()
+    when .debian
+      debian_nvidia_wine_dirs()
+    when .fedora
+      fedora_nvidia_wine_dirs()
+    when .opensuse
+      opensuse_nvidia_wine_dirs()
+    when .solus
+      solus_nvidia_wine_dirs()
+    else
+      all_nvidia_wine_dirs()
+    end
+  end
+
+  def layout_summary() -> String
+    match @family
+    when .arch
+      "lib64=/usr/lib lib32=/usr/lib32 icd=/usr/share/vulkan/icd.d"
+    when .debian
+      "lib64=/usr/lib/x86_64-linux-gnu lib32=/usr/lib/i386-linux-gnu icd=/etc/vulkan/icd.d:/usr/share/vulkan/icd.d"
+    when .fedora
+      "lib64=/usr/lib64 lib32=/usr/lib icd=/usr/share/vulkan/icd.d"
+    when .opensuse
+      "lib64=/usr/lib64 lib32=/usr/lib icd=/usr/share/vulkan/icd.d"
+    when .solus
+      "stateless lib64=/usr/lib64 lib32=/usr/lib32 icd=/usr/share/defaults/etc/vulkan/icd.d:/usr/lib64/vulkan/icd.d:/usr/lib32/vulkan/icd.d"
+    else
+      "lib64=/usr/lib64:/usr/lib/x86_64-linux-gnu:/usr/lib lib32=/usr/lib32:/usr/lib/i386-linux-gnu"
+    end
+  end
+end
+
+def unquote_os_release_value(raw: String) -> String
+  trimmed = str.trim(raw)
+  if trimmed.len >= 2
+    first = trimmed[0]
+    last = trimmed[trimmed.len - 1]
+    if (first == '"' and last == '"') or (first == '\'' and last == '\'')
+      return trimmed.slice(1, trimmed.len - 1).to_string
+    end
+  end
+  trimmed
+end
+
+def id_like_contains(id_like: String, token: String) -> Bool
+  i: Usize = 0
+  while i < id_like.len
+    while i < id_like.len and (id_like[i] == ' ' or id_like[i] == '\t' or id_like[i] == ',')
+      i += 1
+    end
+    start = i
+    while i < id_like.len and id_like[i] != ' ' and id_like[i] != '\t' and id_like[i] != ','
+      i += 1
+    end
+    if i > start
+      if str.equal_fold(id_like.slice(start, i).to_string, token)
+        return true
+      end
+    end
+  end
+  false
+end
+
+def classify_family(id_val: String, id_like: String) -> Family
+  if str.equal_fold(id_val, "solus")
+    return Family.solus
+  end
+  if (str.equal_fold(id_val, "arch") or str.equal_fold(id_val, "manjaro") or str.equal_fold(id_val, "endeavouros") or str.equal_fold(id_val, "cachyos") or str.equal_fold(id_val, "garuda") or str.equal_fold(id_val, "steamos") or id_like_contains(id_like, "arch") or id_like_contains(id_like, "archlinux"))
+    return Family.arch
+  end
+  if (str.equal_fold(id_val, "pop") or str.equal_fold(id_val, "ubuntu") or str.equal_fold(id_val, "debian") or str.equal_fold(id_val, "linuxmint") or str.equal_fold(id_val, "elementary") or id_like_contains(id_like, "debian") or id_like_contains(id_like, "ubuntu"))
+    return Family.debian
+  end
+  if (str.equal_fold(id_val, "fedora") or str.equal_fold(id_val, "rhel") or str.equal_fold(id_val, "centos") or str.equal_fold(id_val, "rocky") or str.equal_fold(id_val, "almalinux") or str.equal_fold(id_val, "nobara") or str.equal_fold(id_val, "bazzite") or id_like_contains(id_like, "fedora") or id_like_contains(id_like, "rhel"))
+    return Family.fedora
+  end
+  if (str.starts_with(str.to_lower(id_val), "opensuse") or str.equal_fold(id_val, "sles") or str.equal_fold(id_val, "suse") or id_like_contains(id_like, "suse") or id_like_contains(id_like, "opensuse"))
+    return Family.opensuse
+  end
+  Family.other
+end
+
+def parse_os_release(raw: String, from_stateless_path: Bool) -> Info
+  id_val = ""
+  id_like = ""
+  name_val = ""
+  pretty_val = ""
+  lines = str.split(raw, '\n')
+  i: Usize = 0
+  while i < lines.len
+    line = str.trim(lines[i])
+    if line.len > 0 and !str.starts_with(line, "#")
+      eq = str.index_of(line, "=")
+      if eq != nil
+        key = str.trim(line.slice(0, eq).to_string)
+        val = unquote_os_release_value(line.slice(eq + 1, line.len).to_string)
+        if key == "ID"
+          id_val = val
+        elsif key == "ID_LIKE"
+          id_like = val
+        elsif key == "NAME"
+          name_val = val
+        elsif key == "PRETTY_NAME"
+          pretty_val = val
+        end
+      end
+    end
+    i += 1
+  end
+
+  fam = classify_family(id_val, id_like)
+  chosen = pretty_val
+  if chosen.len == 0
+    chosen = name_val
+  end
+  if chosen.len == 0
+    chosen = id_val
+  end
+  Info.new(fam, id_val, chosen, from_stateless_path or fam == Family.solus)
+end
+
+def detect_in_paths(paths: Array[String]) -> Info
+  i: Usize = 0
+  while i < paths.len
+    p = paths[i]
+    raw = fs.read_file(p)
+    if raw != nil
+      return parse_os_release(raw, str.contains(p, "/defaults/etc/"))
+    end
+    i += 1
+  end
+  Info.new(Family.other, "", "", false)
+end
+
+def detect() -> Info
+  detect_in_paths(default_os_release_paths())
+end
+
+def is_solus_lsi_active(env_map: StrMap, info: Info, marker_paths: Array[String]) -> Bool
+  lsi_shim = env_map.get("LSI_SHIM") ?? ""
+  if lsi_shim.len > 0 and lsi_shim != "0"
+    return true
+  end
+  lsi_force = env_map.get("LSI_FORCE_NATIVE") ?? ""
+  if lsi_force.len > 0 and lsi_force != "0"
+    return true
+  end
+  if info.family != Family.solus
+    return false
+  end
+  i: Usize = 0
+  while i < marker_paths.len
+    if fsutil.file_exists(marker_paths[i], true)
+      return true
+    end
+    i += 1
+  end
+  false
+end

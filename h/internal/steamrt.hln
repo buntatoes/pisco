@@ -1,0 +1,247 @@
+# SPDX-License-Identifier: Apache-2.0
+# Copyright (c) 2026 buntatoes
+#
+# Runtime discovery of the user's locally installed host Steam client and
+# optional local Steam Play runtime library directories.
+
+import "std/result"
+import "std/fs" as fs
+import "std/map" as map
+import "std/path" as path
+import "std/str" as str
+import "internal/distro" as distro
+import "internal/fsutil" as fsutil
+
+def is_nonzero_flag(v: String) -> Bool
+  v.len > 0 and v != "0" and !str.equal_fold(v, "false")
+end
+
+def host_steam_runtime_disabled(env_map: StrMap) -> Bool
+  v1 = env_map.get("PISCO_NO_HOST_STEAM_RUNTIME") ?? ""
+  v2 = env_map.get("PROTON_NO_HOST_STEAM_RUNTIME") ?? ""
+  is_nonzero_flag(v1) or is_nonzero_flag(v2)
+end
+
+def looks_like_steam_install(candidate: String) -> Bool
+  if !fsutil.is_dir(candidate)
+    return false
+  end
+  markers = [
+    "linux64/steamclient.so",
+    "ubuntu12_32/steamclient.so",
+    "legacycompat/steamclient64.dll",
+    "legacycompat/steamclient.dll"
+  ]
+  i: Usize = 0
+  while i < markers.len
+    if fsutil.is_regular_file(path.join(candidate, markers[i]))
+      return true
+    end
+    i += 1
+  end
+  false
+end
+
+def detect_steam_client_path(env_map: StrMap) -> String
+  explicit = env_map.get("STEAM_COMPAT_CLIENT_INSTALL_PATH") ?? ""
+  if explicit.len > 0 and fsutil.is_dir(explicit)
+    return explicit
+  end
+  home = env_map.get("HOME") ?? ""
+  if home.len == 0
+    return ""
+  end
+  rel_cands = [
+    ".local/share/Steam",
+    ".steam/root",
+    ".steam/steam",
+    ".var/app/com.valvesoftware.Steam/.local/share/Steam"
+  ]
+  i: Usize = 0
+  while i < rel_cands.len
+    cand = path.join(home, rel_cands[i])
+    if looks_like_steam_install(cand)
+      return cand
+    end
+    i += 1
+  end
+  ""
+end
+
+def discover_local_steam_lib_dirs_for_distro(steam_client_path: String, solus_lsi_active: Bool) -> String
+  if steam_client_path.len == 0
+    return ""
+  end
+  subdirs = ["linux64", "ubuntu12_32", "linux32"]
+  if solus_lsi_active
+    subdirs = ["linux64", "linux32"]
+  end
+  parts = Array[String].new()
+  i: Usize = 0
+  while i < subdirs.len
+    d = path.join(steam_client_path, subdirs[i])
+    if fsutil.is_dir(d)
+      parts.push(d)
+    end
+    i += 1
+  end
+  str.join(parts, ":")
+end
+
+def discover_distro_vulkan_icd_dirs(dinfo: Info, override_dirs: Array[String]) -> String
+  dirs = override_dirs
+  if dirs.len == 0
+    dirs = dinfo.vulkan_icd_dirs()
+  end
+  seen = StrMap.new()
+  found = Array[String].new()
+  i: Usize = 0
+  while i < dirs.len
+    d = dirs[i]
+    if d.len > 0 and fsutil.is_dir(d) and !seen.has(d)
+      seen.set(d, "1")
+      found.push(d)
+    end
+    i += 1
+  end
+  str.join(found, ":")
+end
+
+def runtime_name_rank(name: String) -> U32?
+  if !str.starts_with(name, "Proton")
+    return nil
+  end
+  if name == "Proton - Experimental"
+    return 1000000
+  end
+  if name == "Proton - Hotfix"
+    return 900000
+  end
+  major: U32 = 0
+  minor: U32 = 0
+  found_digit = false
+  in_minor = false
+  i: Usize = 6
+  while i < name.len
+    ch = name[i]
+    if ch >= '0' and ch <= '9'
+      found_digit = true
+      d = (ch - '0').to_u32
+      if in_minor
+        v = minor * 10 + d
+        if v > 999
+          minor = 999
+        else
+          minor = v
+        end
+      else
+        v = major * 10 + d
+        if v > 999
+          major = 999
+        else
+          major = v
+        end
+      end
+    elsif ch == '.' and found_digit and !in_minor
+      in_minor = true
+    elsif found_digit
+      break
+    end
+    i += 1
+  end
+  if !found_digit
+    return 1
+  end
+  major * 1000 + minor
+end
+
+def find_runtime_dll_subdir(root: String) -> String
+  cands = ["files/lib/wine", "files/lib64/wine", "files/lib/vodka"]
+  i: Usize = 0
+  while i < cands.len
+    full = path.join(root, cands[i])
+    if fsutil.is_dir(full)
+      return full
+    end
+    i += 1
+  end
+  ""
+end
+
+class RuntimeScanBest
+  rank: U32
+  best_path: String
+
+  def initialize()
+    @rank = 0
+    @best_path = ""
+  end
+end
+
+def scan_common_dir_for_runtime(common_dir: String, best: RuntimeScanBest) -> Void
+  res = fs.list_dir(common_dir)
+  match res
+  when .ok(entries)
+    i: Usize = 0
+    while i < entries.len
+      nm = entries[i].name
+      rk = runtime_name_rank(nm)
+      if rk != nil and rk > best.rank
+        dll_dir = find_runtime_dll_subdir(path.join(common_dir, nm))
+        if dll_dir.len > 0
+          best.best_path = dll_dir
+          best.rank = rk
+        end
+      end
+      i += 1
+    end
+  when .err(_)
+    return
+  end
+end
+
+def discover_host_runtime_dll_dir(env_map: StrMap, steam_client_path: String) -> String
+  if host_steam_runtime_disabled(env_map)
+    return ""
+  end
+  explicit = env_map.get("PISCO_STEAM_RUNTIME_LIB_DIR") ?? ""
+  if explicit.len > 0 and fsutil.is_dir(explicit)
+    return explicit
+  end
+  best = RuntimeScanBest.new()
+  if steam_client_path.len > 0
+    scan_common_dir_for_runtime(path.join(path.join(steam_client_path, "steamapps"), "common"), best)
+  end
+  libs = env_map.get("STEAM_COMPAT_LIBRARY_PATHS") ?? ""
+  if libs.len > 0
+    roots = str.split(libs, ':')
+    i: Usize = 0
+    while i < roots.len
+      root = roots[i]
+      if root.len > 0
+        scan_common_dir_for_runtime(path.join(root, "common"), best)
+        scan_common_dir_for_runtime(path.join(path.join(root, "steamapps"), "common"), best)
+      end
+      i += 1
+    end
+  end
+  best.best_path
+end
+
+def append_fallback_dll_dir(base_dll_path: String, extra: String) -> String
+  if extra.len == 0
+    return base_dll_path
+  end
+  segs = str.split(base_dll_path, ':')
+  i: Usize = 0
+  while i < segs.len
+    if segs[i] == extra
+      return base_dll_path
+    end
+    i += 1
+  end
+  if base_dll_path.len == 0
+    return extra
+  end
+  "#{base_dll_path}:#{extra}"
+end

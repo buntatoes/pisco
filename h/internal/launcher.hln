@@ -1,0 +1,2885 @@
+# SPDX-License-Identifier: Apache-2.0
+# Copyright (c) 2026 buntatoes
+#
+# Native H Pisco launcher control plane. Preserves full Steam Play verb
+# compatibility, prefix management, per-game quirks, user_settings support,
+# and opt-in native Wayland support.
+
+import "std/result"
+import "std/binary" as binary
+import "std/env" as env
+import "std/fs" as fs
+import "std/hex" as hex
+import "std/json" as json
+import "std/map" as map
+import "std/path" as path
+import "std/process" as process
+import "std/rand" as rand
+import "std/str" as str
+import "internal/distro" as distro
+import "internal/fsutil" as fsutil
+import "internal/gamefixes/gamefixes" as gamefixes
+import "internal/gpu_nvidia" as gpu_nv
+import "internal/gpu_vendors" as gpu
+import "internal/pe" as pe
+import "internal/posix" as posix
+import "internal/quirks" as quirks
+import "internal/reg" as reg
+import "internal/settings" as settings
+import "internal/steampipe" as steampipe
+import "internal/steamrt" as steamrt
+
+const current_prefix_version: String = "11.0-100"
+const log_prefix: String = "Pisco: "
+const ld_path_var: String = "LD_LIBRARY_PATH"
+
+def bitters_dll_names() -> Array[String]
+  ["dxgi", "d3d12", "d3d12core", "d3d11", "d3d10core", "d3d9", "d3d8"]
+end
+
+def tonic_dll_names() -> Array[String]
+  ["sapi"]
+end
+
+def host_gst_plugin_dirs64() -> Array[String]
+  [
+    "/usr/lib/gstreamer-1.0",
+    "/usr/lib64/gstreamer-1.0",
+    "/usr/lib/x86_64-linux-gnu/gstreamer-1.0",
+    "/usr/lib/aarch64-linux-gnu/gstreamer-1.0"
+  ]
+end
+
+def host_gst_plugin_dirs32() -> Array[String]
+  [
+    "/usr/lib32/gstreamer-1.0",
+    "/usr/lib/i386-linux-gnu/gstreamer-1.0"
+  ]
+end
+
+def log_msg(msg: String) -> Void
+  process.eputs("#{log_prefix}#{msg}")
+end
+
+def nonzero(s: String) -> Bool
+  s.len > 0 and s != "0"
+end
+
+def prepend_env(env_map: StrMap, key: String, val: String, sep: String) -> Void
+  existing = env_map.get(key)
+  if existing != nil
+    env_map.set(key, "#{val}#{sep}#{existing}")
+  else
+    env_map.set(key, val)
+  end
+end
+
+def append_env(env_map: StrMap, key: String, val: String, sep: String) -> Void
+  if val.len == 0
+    return
+  end
+  existing = env_map.get(key)
+  if existing != nil
+    env_map.set(key, "#{existing}#{sep}#{val}")
+  else
+    env_map.set(key, val)
+  end
+end
+
+def build_vodka_dll_path(lib_dir: String, enable_bitters: Bool, existing: String) -> String
+  base = "#{lib_dir}vodka/tonic:#{lib_dir}vodka"
+  if enable_bitters
+    base = "#{lib_dir}vodka/bitters:#{lib_dir}vodka/tonic:#{lib_dir}vodka"
+  end
+  if existing.len > 0
+    return "#{base}:#{existing}"
+  end
+  base
+end
+
+def apply_speech_dll_overrides(dll_overrides: StrMap, existing_vdo: String) -> Void
+  if !str.contains(existing_vdo, "sapi=")
+    dll_overrides.set("sapi", "n")
+  end
+end
+
+def apply_graphics_dll_overrides(dll_overrides: StrMap, compat_config: StrMap, existing_vdo: String) -> Void
+  use_vodka_gfx = compat_config.has("vodkagfx")
+  if !use_vodka_gfx
+    use_bitters_dxgi = !str.contains(existing_vdo, "dxgi=b")
+    use_bitters_d3d8 = !str.contains(existing_vdo, "d3d8=b")
+    dll_overrides.set("d3d12", "n")
+    dll_overrides.set("d3d12core", "n")
+    dll_overrides.set("d3d11", "n")
+    dll_overrides.set("d3d10core", "n")
+    dll_overrides.set("d3d9", "n")
+    if use_bitters_dxgi
+      dll_overrides.set("dxgi", "n")
+    end
+    if use_bitters_d3d8
+      dll_overrides.set("d3d8", "n")
+    end
+  end
+  if compat_config.has("nod3d11")
+    dll_overrides.set("d3d11", "")
+    _ = dll_overrides.remove("dxgi")
+  end
+  if compat_config.has("nod3d10")
+    dll_overrides.set("d3d10_1", "")
+    dll_overrides.set("d3d10", "")
+    dll_overrides.set("dxgi", "")
+  end
+end
+
+def forward_bitters_fps_limit(env_map: StrMap) -> Void
+  if env_map.has("BITTERS_MAX_FPS")
+    return
+  end
+  raw = env_map.get("PISCO_FPS_LIMIT") ?? ""
+  if raw.len == 0
+    raw = env_map.get("PROTON_FPS_LIMIT") ?? ""
+  end
+  trimmed = str.trim(raw)
+  if trimmed.len == 0
+    return
+  end
+  env_map.set("BITTERS_MAX_FPS", trimmed)
+end
+
+def trim_trailing_slashes(p: String) -> String
+  if p.len <= 1
+    return p
+  end
+  t = str.trim_right(p, "/")
+  if t.len == 0
+    return "/"
+  end
+  t
+end
+
+def contains_path_entry(entries: Array[String], cand: String, check_same_file: Bool) -> Bool
+  norm = trim_trailing_slashes(cand)
+  i: Usize = 0
+  while i < entries.len
+    ex = entries[i]
+    if trim_trailing_slashes(ex) == norm
+      return true
+    end
+    if check_same_file and fsutil.same_file(ex, norm)
+      return true
+    end
+    i += 1
+  end
+  false
+end
+
+def build_gstreamer_plugin_system_path(
+  env_map: StrMap,
+  base_paths: String,
+  host_dirs64: Array[String],
+  host_dirs32: Array[String],
+  include32: Bool
+) -> String
+  entries = Array[String].new()
+  parts = str.split(base_paths, ':')
+  i: Usize = 0
+  while i < parts.len
+    raw = parts[i]
+    if raw.len > 0
+      norm = trim_trailing_slashes(raw)
+      if !contains_path_entry(entries, norm, false)
+        entries.push(norm)
+      end
+    end
+    i += 1
+  end
+
+  if !nonzero(env_map.get("PISCO_NO_HOST_GST_PLUGINS") ?? "")
+    j: Usize = 0
+    while j < host_dirs64.len
+      d = host_dirs64[j]
+      if d.len > 0
+        norm = trim_trailing_slashes(d)
+        if fsutil.is_dir(norm) and !contains_path_entry(entries, norm, true)
+          entries.push(norm)
+        end
+      end
+      j += 1
+    end
+    if include32
+      k: Usize = 0
+      while k < host_dirs32.len
+        d = host_dirs32[k]
+        if d.len > 0
+          norm = trim_trailing_slashes(d)
+          if fsutil.is_dir(norm) and !contains_path_entry(entries, norm, true)
+            entries.push(norm)
+          end
+        end
+        k += 1
+      end
+    end
+  end
+  str.join(entries, ":")
+end
+
+def append_host_gstreamer_plugin_paths(env_map: StrMap, base_paths: String) -> String
+  include32 = str.contains(base_paths, "i386") or str.contains(base_paths, "lib32")
+  build_gstreamer_plugin_system_path(env_map, base_paths, host_gst_plugin_dirs64(), host_gst_plugin_dirs32(), include32)
+end
+
+def generate_uuid_v4() -> String
+  b = StaticArray[U8, 16].zero()
+  _ = rand.fill_bytes(b.as_slice)
+  b[6] = (b[6] & 0x0F) | 0x40
+  b[8] = (b[8] & 0x3F) | 0x80
+  h = hex.encode(b.as_slice)
+  "#{h.slice(0, 8).to_string}-#{h.slice(8, 12).to_string}-#{h.slice(12, 16).to_string}-#{h.slice(16, 20).to_string}-#{h.slice(20, 32).to_string}"
+end
+
+def random_hex_u32_str() -> String
+  b = StaticArray[U8, 4].zero()
+  if !rand.fill_bytes(b.as_slice)
+    return "deadbeef"
+  end
+  hex.encode(b.as_slice)
+end
+
+def format_hex4(v: U32) -> String
+  b = StaticArray[U8, 2].zero()
+  binary.put_u16_be(b.as_slice, 0, (v & 0xFFFF).to_u16)
+  hex.encode(b.as_slice)
+end
+
+def shlex_split(input: String) -> Array[String]
+  tokens = Array[String].new()
+  cur = Array[U8].new()
+  in_token = false
+  in_single = false
+  in_double = false
+  i: Usize = 0
+  while i < input.len
+    c = input[i]
+    if in_single
+      if c == '\''
+        in_single = false
+      else
+        cur.push(c)
+      end
+    elsif in_double
+      if c == '"'
+        in_double = false
+      elsif c == '\\' and i + 1 < input.len
+        i += 1
+        cur.push(input[i])
+      else
+        cur.push(c)
+      end
+    else
+      if c == ' ' or c == '\t' or c == '\r' or c == '\n'
+        if in_token
+          tokens.push(cur.as_slice.to_string)
+          cur = Array[U8].new()
+          in_token = false
+        end
+      elsif c == '\''
+        in_single = true
+        in_token = true
+      elsif c == '"'
+        in_double = true
+        in_token = true
+      elsif c == '\\'
+        if i + 1 < input.len
+          i += 1
+          cur.push(input[i])
+          in_token = true
+        end
+      else
+        cur.push(c)
+        in_token = true
+      end
+    end
+    i += 1
+  end
+  if in_token
+    tokens.push(cur.as_slice.to_string)
+  end
+  tokens
+end
+
+def comma_escaped(s: String) -> Bool
+  escaped = false
+  i = s.len
+  while i > 0 and s[i - 1] == '\\'
+    escaped = !escaped
+    i -= 1
+  end
+  escaped
+end
+
+def replace_once(s: String, old: String, rep: String) -> String
+  idx = str.index_of(s, old)
+  if idx == nil
+    return s
+  end
+  s.slice(0, idx).to_string + rep + s.slice(idx + old.len, s.len).to_string
+end
+
+def split_lines_keep_nl(raw: String) -> Array[String]
+  out = Array[String].new()
+  start: Usize = 0
+  while start < raw.len
+    i = start
+    while i < raw.len and raw[i] != '\n'
+      i += 1
+    end
+    stop = i
+    if i < raw.len
+      stop = i + 1
+    end
+    out.push(raw.slice(start, stop).to_string)
+    start = stop
+  end
+  out
+end
+
+class StringBuf
+  data: Array[U8]
+
+  def initialize()
+    @data = Array[U8].new()
+  end
+
+  def push_str(s: String) -> Void
+    i: Usize = 0
+    while i < s.len
+      @data.push(s[i])
+      i += 1
+    end
+  end
+
+  def push_byte(b: U8) -> Void
+    @data.push(b)
+  end
+
+  def len() -> Usize
+    @data.len
+  end
+
+  def to_string() -> String
+    @data.as_slice.to_string
+  end
+end
+
+struct TryCopyOpts
+  prefix: String
+  add_write_perm: Bool
+  optional: Bool
+  follow_symlinks: Bool
+  link_debug: Bool
+end
+
+def try_copy(src: String, dst_in: String, opts: TryCopyOpts, track_buf: StringBuf?) -> Void
+  dst = dst_in
+  if opts.prefix.len > 0
+    dst = path.join(opts.prefix, dst_in)
+  end
+  if fsutil.is_dir(dst)
+    dst = path.join(dst, path.basename(src))
+  end
+  if fsutil.file_exists(dst, false)
+    _ = fs.remove(dst)
+  elsif track_buf != nil and opts.prefix.len > 0
+    rel = fsutil.relative_path(dst, opts.prefix)
+    if rel != nil
+      track_buf.push_str(rel)
+      track_buf.push_byte('\n')
+    end
+  end
+
+  if fsutil.is_symlink(src) and !opts.follow_symlinks
+    rl = fs.readlink(src)
+    match rl
+    when .ok(target)
+      _ = fs.mkdir_all(path.dirname(dst))
+      _ = fs.symlink(target, dst)
+    when .err(_)
+      if opts.optional
+        log_msg("Error while copying to \"#{dst}\": symlink read failed")
+      end
+      return
+    end
+  else
+    if !fsutil.copy_file(src, dst)
+      if opts.optional
+        log_msg("Error while copying to \"#{dst}\": file not found")
+      end
+      return
+    end
+    st: StatInfo? = nil
+    if opts.follow_symlinks
+      st = posix.stat_path(src)
+    else
+      st = posix.lstat_path(src)
+    end
+    if st != nil
+      mode = st.perm()
+      if opts.add_write_perm
+        mode = mode | 0x90
+      end
+      _ = fs.chmod(dst, mode.to_i32)
+    end
+  end
+
+  src_dbg = src + ".debug"
+  dst_dbg = dst + ".debug"
+  do_link_debug = opts.link_debug and fsutil.file_exists(src_dbg, true)
+  if fsutil.file_exists(dst_dbg, false)
+    _ = fs.remove(dst_dbg)
+  elsif do_link_debug and track_buf != nil and opts.prefix.len > 0
+    rel_d = fsutil.relative_path(dst_dbg, opts.prefix)
+    if rel_d != nil
+      track_buf.push_str(rel_d)
+      track_buf.push_byte('\n')
+    end
+  end
+  if do_link_debug
+    _ = fs.symlink(src_dbg, dst_dbg)
+  end
+end
+
+def try_copy_file(src: String, dst_in: String) -> Void
+  dst = dst_in
+  if fsutil.is_dir(dst)
+    dst = path.join(dst, path.basename(src))
+  end
+  if fsutil.file_exists(dst, false)
+    _ = fs.remove(dst)
+  end
+  _ = fsutil.copy_file(src, dst)
+end
+
+def apply_optional_nvapi_with_fallback(
+  dll_overrides: StrMap,
+  prefix_dir: String,
+  nvapi64_dir: String,
+  nvapi32_dir: String,
+  fallback64_dir: String,
+  fallback32_dir: String,
+  track_buf: StringBuf?
+) -> Bool
+  installed_any = false
+  opts = TryCopyOpts.new(prefix_dir, true, false, true, true)
+
+  p64 = nvapi64_dir + "nvapi64.dll"
+  if fsutil.file_exists(p64, true)
+    try_copy(p64, "drive_c/windows/system32", opts, track_buf)
+    dll_overrides.set("nvapi64", "n")
+    installed_any = true
+  elsif fallback64_dir.len > 0 and fsutil.file_exists(fallback64_dir + "nvapi64.dll", true)
+    try_copy(fallback64_dir + "nvapi64.dll", "drive_c/windows/system32", opts, track_buf)
+    dll_overrides.set("nvapi64", "n")
+    installed_any = true
+  end
+
+  pof64 = nvapi64_dir + "nvofapi64.dll"
+  if fsutil.file_exists(pof64, true)
+    try_copy(pof64, "drive_c/windows/system32", opts, track_buf)
+    dll_overrides.set("nvofapi64", "n")
+    installed_any = true
+  elsif fallback64_dir.len > 0 and fsutil.file_exists(fallback64_dir + "nvofapi64.dll", true)
+    try_copy(fallback64_dir + "nvofapi64.dll", "drive_c/windows/system32", opts, track_buf)
+    dll_overrides.set("nvofapi64", "n")
+    installed_any = true
+  end
+
+  p32 = nvapi32_dir + "nvapi.dll"
+  if fsutil.file_exists(p32, true)
+    try_copy(p32, "drive_c/windows/syswow64", opts, track_buf)
+    dll_overrides.set("nvapi", "n")
+    installed_any = true
+  elsif fallback32_dir.len > 0 and fsutil.file_exists(fallback32_dir + "nvapi.dll", true)
+    try_copy(fallback32_dir + "nvapi.dll", "drive_c/windows/syswow64", opts, track_buf)
+    dll_overrides.set("nvapi", "n")
+    installed_any = true
+  end
+
+  if installed_any
+    dll_overrides.set("nvcuda", "b")
+  end
+  installed_any
+end
+
+def merge_user_dir_rec(cur_src: String, src_root: String, dst_root: String) -> Void
+  rel = ""
+  if str.starts_with(cur_src, src_root)
+    rel = fsutil.trim_left_slashes(cur_src.slice(src_root.len, cur_src.len).to_string)
+  end
+  dst_dir = dst_root
+  if rel.len > 0
+    dst_dir = path.join(dst_root, rel)
+  end
+  if !fsutil.file_exists(dst_dir, true) or fsutil.same_file(dst_dir, dst_root)
+    _ = fs.mkdir_all(dst_dir)
+    res = fs.list_dir(cur_src)
+    match res
+    when .ok(entries)
+      opts = TryCopyOpts.new("", true, false, false, false)
+      i: Usize = 0
+      while i < entries.len
+        nm = entries[i].name
+        s = path.join(cur_src, nm)
+        d = path.join(dst_dir, nm)
+        if fsutil.is_symlink(s)
+          if !fsutil.file_exists(d, true)
+            try_copy(s, d, opts, nil)
+          end
+        elsif fsutil.is_dir(s)
+          merge_user_dir_rec(s, src_root, dst_root)
+        else
+          if !fsutil.file_exists(d, true)
+            try_copy(s, d, opts, nil)
+          end
+        end
+        i += 1
+      end
+    when .err(_)
+      return
+    end
+  end
+end
+
+def merge_user_dir(src_root: String, dst_root: String) -> Void
+  merge_user_dir_rec(src_root, src_root, dst_root)
+end
+
+def create_symlink(lname: String, fname: String) -> Void
+  if fsutil.file_exists(lname, false)
+    if fsutil.is_symlink(lname)
+      _ = fs.remove(lname)
+      _ = fs.symlink(fname, lname)
+    end
+  else
+    _ = fs.mkdir_all(path.dirname(lname))
+    _ = fs.symlink(fname, lname)
+  end
+end
+
+def try_get_game_library_dir(env_map: StrMap) -> String
+  install_path = env_map.get("STEAM_COMPAT_INSTALL_PATH") ?? ""
+  lib_paths = env_map.get("STEAM_COMPAT_LIBRARY_PATHS") ?? ""
+  if install_path.len == 0 or lib_paths.len == 0
+    return ""
+  end
+  parts = str.split(lib_paths, ':')
+  i: Usize = 0
+  while i < parts.len
+    p = parts[i]
+    if p.len > 0 and str.contains(install_path, p)
+      rp = fs.realpath(p)
+      match rp
+      when .ok(real_p)
+        if fsutil.is_dir(real_p) and path.basename(real_p) == "steamapps"
+          parent = path.dirname(real_p)
+          if fsutil.is_writable(parent)
+            s1 = posix.stat_path(real_p)
+            s2 = posix.stat_path(parent)
+            if s1 != nil and s2 != nil and s1.dev == s2.dev
+              return parent
+            end
+          end
+        end
+        log_msg("Error: unable to use parent for game drive, path #{p}")
+        return p
+      when .err(_)
+        log_msg("Error: unable to use parent for game drive, path #{p}")
+        return p
+      end
+    end
+    i += 1
+  end
+  ""
+end
+
+def has_nvidia_kernel_module() -> Bool
+  raw = posix.read_proc_text("/proc/modules")
+  if raw == nil
+    return false
+  end
+  lines = str.split(raw, '\n')
+  i: Usize = 0
+  while i < lines.len
+    line = lines[i]
+    sp = str.index_of(line, " ")
+    mod = line
+    if sp != nil
+      mod = line.slice(0, sp).to_string
+    end
+    if mod == "nvidia" or mod == "nouveau" or mod == "nova"
+      return true
+    end
+    i += 1
+  end
+  false
+end
+
+def format_cpu_summary() -> String
+  vendor = "unknown"
+  model = ""
+  raw = posix.read_proc_text("/proc/cpuinfo")
+  if raw != nil
+    lines = str.split(raw, '\n')
+    i: Usize = 0
+    while i < lines.len
+      line = lines[i]
+      if vendor == "unknown" and str.starts_with(line, "vendor_id")
+        col = str.index_of(line, ":")
+        if col != nil
+          v = str.trim(line.slice(col + 1, line.len).to_string)
+          if v.len > 0
+            vendor = v
+          end
+        end
+      elsif model.len == 0 and str.starts_with(line, "model name")
+        col = str.index_of(line, ":")
+        if col != nil
+          m = str.trim(line.slice(col + 1, line.len).to_string)
+          if m.len > 0
+            model = m
+          end
+        end
+      end
+      if vendor != "unknown" and model.len > 0
+        break
+      end
+      i += 1
+    end
+  end
+
+  threads = posix.num_cpus()
+  p_cpus = str.trim(posix.read_proc_text("/sys/devices/cpu_core/cpus") ?? "")
+  e_cpus = str.trim(posix.read_proc_text("/sys/devices/cpu_atom/cpus") ?? "")
+
+  if p_cpus.len > 0 and e_cpus.len > 0
+    if model.len > 0
+      return "CPU: #{vendor} (#{model}, #{threads} threads, hybrid P=#{p_cpus} E=#{e_cpus})\n"
+    end
+    return "CPU: #{vendor} (#{threads} threads, hybrid P=#{p_cpus} E=#{e_cpus})\n"
+  end
+  if model.len > 0
+    return "CPU: #{vendor} (#{model}, #{threads} threads)\n"
+  end
+  if threads > 0
+    return "CPU: #{vendor} (#{threads} threads)\n"
+  end
+  ""
+end
+
+def default_system_reg() -> String
+  s = "VODKA REGISTRY Version 2\n\n"
+  s = s + "[Software\\\\Microsoft\\\\Cryptography] 1700000000\n"
+  s = s + "\"MachineGuid\"=\"00000000-0000-4000-8000-000000000001\"\n\n"
+  s = s + "[Software\\\\Microsoft\\\\Windows NT\\\\CurrentVersion] 1700000000\n"
+  s = s + "\"CurrentBuild\"=\"19045\"\n"
+  s = s + "\"CurrentVersion\"=\"10.0\"\n"
+  s = s + "\"ProductName\"=\"Vodka Compatibility Runtime\"\n"
+  s = s + "\"SystemRoot\"=\"C:\\\\windows\"\n\n"
+  s = s + "[Software\\\\Vodka] 1700000000\n"
+  s + "\"Runtime\"=\"Vodka-0.1\"\n"
+end
+
+def default_user_reg() -> String
+  s = "VODKA REGISTRY Version 2\n\n"
+  s = s + "[Environment] 1700000000\n"
+  s = s + "\"PATH\"=\"C:\\\\windows\\\\system32;C:\\\\windows\"\n"
+  s = s + "\"TEMP\"=\"C:\\\\users\\\\steamuser\\\\Temp\"\n"
+  s = s + "\"TMP\"=\"C:\\\\users\\\\steamuser\\\\Temp\"\n\n"
+  s = s + "[Volatile Environment] 1700000000\n"
+  s = s + "\"APPDATA\"=\"C:\\\\users\\\\steamuser\\\\AppData\\\\Roaming\"\n"
+  s = s + "\"HOMEDRIVE\"=\"C:\"\n"
+  s = s + "\"HOMEPATH\"=\"\\\\users\\\\steamuser\"\n"
+  s = s + "\"LOCALAPPDATA\"=\"C:\\\\users\\\\steamuser\\\\AppData\\\\Local\"\n"
+  s = s + "\"USERNAME\"=\"steamuser\"\n"
+  s = s + "\"USERPROFILE\"=\"C:\\\\users\\\\steamuser\"\n\n"
+  s = s + "[Software\\\\Microsoft\\\\Windows\\\\CurrentVersion\\\\Explorer\\\\Shell Folders] 1700000000\n"
+  s = s + "\"{374DE290-123F-4565-9164-39C4925E467B}\"=\"C:\\\\users\\\\steamuser\\\\Downloads\"\n"
+  s = s + "\"{4C5C32FF-BB9D-43B0-B5B4-2D72E54EAAA4}\"=\"C:\\\\users\\\\steamuser\\\\Saved Games\"\n"
+  s = s + "\"{A520A1A4-1780-4FF6-BD18-167343C5AF16}\"=\"C:\\\\users\\\\steamuser\\\\AppData\\\\LocalLow\"\n"
+  s = s + "\"AppData\"=\"C:\\\\users\\\\steamuser\\\\AppData\\\\Roaming\"\n"
+  s = s + "\"Desktop\"=\"C:\\\\users\\\\steamuser\\\\Desktop\"\n"
+  s = s + "\"Local AppData\"=\"C:\\\\users\\\\steamuser\\\\AppData\\\\Local\"\n"
+  s = s + "\"My Music\"=\"C:\\\\users\\\\steamuser\\\\Music\"\n"
+  s = s + "\"My Pictures\"=\"C:\\\\users\\\\steamuser\\\\Pictures\"\n"
+  s = s + "\"My Video\"=\"C:\\\\users\\\\steamuser\\\\Videos\"\n"
+  s = s + "\"Personal\"=\"C:\\\\users\\\\steamuser\\\\Documents\"\n\n"
+  s = s + "[Software\\\\Microsoft\\\\Windows\\\\CurrentVersion\\\\Explorer\\\\User Shell Folders] 1700000000\n"
+  s = s + "\"{374DE290-123F-4565-9164-39C4925E467B}\"=\"%USERPROFILE%\\\\Downloads\"\n"
+  s = s + "\"{4C5C32FF-BB9D-43B0-B5B4-2D72E54EAAA4}\"=\"%USERPROFILE%\\\\Saved Games\"\n"
+  s = s + "\"{A520A1A4-1780-4FF6-BD18-167343C5AF16}\"=\"%USERPROFILE%\\\\AppData\\\\LocalLow\"\n"
+  s = s + "\"AppData\"=\"%USERPROFILE%\\\\AppData\\\\Roaming\"\n"
+  s = s + "\"Desktop\"=\"%USERPROFILE%\\\\Desktop\"\n"
+  s = s + "\"Local AppData\"=\"%USERPROFILE%\\\\AppData\\\\Local\"\n"
+  s = s + "\"My Music\"=\"%USERPROFILE%\\\\Music\"\n"
+  s = s + "\"My Pictures\"=\"%USERPROFILE%\\\\Pictures\"\n"
+  s = s + "\"My Video\"=\"%USERPROFILE%\\\\Videos\"\n"
+  s + "\"Personal\"=\"%USERPROFILE%\\\\Documents\"\n"
+end
+
+class Pisco
+  base_dir: String
+  contrib_dir: String
+  dist_dir: String
+  bin_dir: String
+  lib_dir: String
+  fonts_dir: String
+  media_dir: String
+  vodka_fonts_dir: String
+  vodka_inf: String
+  version_file: String
+  default_pfx_dir: String
+  user_settings_py: String
+  user_settings_json: String
+  vodka_bin: String
+  vodka_boot_bin: String
+  vodka_path_bin: String
+  vodka_server_bin: String
+  dist_lock: FileLock
+  host_pe_arch: String
+  wow64_pe_arch: String
+
+  def initialize(raw_base: String, env_map: StrMap)
+    trimmed = str.trim_right(raw_base, "/")
+    base = "./"
+    if trimmed.len > 0
+      base = trimmed + "/"
+    end
+    @base_dir = base
+    @contrib_dir = base + "contrib/"
+    @dist_dir = base + "files/"
+    @bin_dir = base + "files/bin/"
+    @lib_dir = base + "files/lib/"
+    @fonts_dir = base + "files/share/fonts/"
+    @media_dir = base + "files/share/media/"
+    @vodka_fonts_dir = base + "files/share/vodka/fonts/"
+    @vodka_inf = base + "files/share/vodka/vodka.inf"
+    @version_file = base + "version"
+    @default_pfx_dir = base + "files/share/default_pfx/"
+    @user_settings_py = base + "user_settings.py"
+    @user_settings_json = base + "user_settings.json"
+    @vodka_bin = base + "files/bin/vodka"
+    @vodka_boot_bin = base + "files/bin/vodkaboot"
+    @vodka_path_bin = base + "files/bin/vodkapath"
+    @vodka_server_bin = base + "files/bin/vodkaserver"
+    @dist_lock = FileLock.new(base + "dist.lock")
+    @host_pe_arch = "x86_64-windows"
+    @wow64_pe_arch = "i386-windows"
+
+    use_arm64 = env_map.get("PROTON_USE_ARM64") ?? "1"
+    arm64_bin = base + "files/bin-arm64/"
+    if env.arch_name() == "aarch64" and use_arm64 == "1" and fsutil.file_exists(arm64_bin, true)
+      @host_pe_arch = "aarch64-windows"
+      @default_pfx_dir = base + "files/share/default_pfx_arm64/"
+      @bin_dir = arm64_bin
+      @vodka_bin = arm64_bin + "vodka"
+      @vodka_boot_bin = arm64_bin + "vodkaboot"
+      @vodka_path_bin = arm64_bin + "vodkapath"
+      @vodka_server_bin = arm64_bin + "vodkaserver"
+    end
+  end
+
+  def arch_pe_dir(sub: String, wow64: Bool) -> String
+    arch = @host_pe_arch
+    if wow64
+      arch = @wow64_pe_arch
+    end
+    "#{@lib_dir}#{sub}/#{arch}/"
+  end
+
+  def bundled_gstreamer_plugin_path() -> String
+    "#{@lib_dir}x86_64-linux-gnu/gstreamer-1.0:#{@lib_dir}aarch64-linux-gnu/gstreamer-1.0:#{@lib_dir}i386-linux-gnu/gstreamer-1.0"
+  end
+
+  def cleanup_legacy_dist() -> Void
+    old_dist = @base_dir + "dist/"
+    if fsutil.file_exists(old_dist, true)
+      if !@dist_lock.acquire()
+        return
+      end
+      defer @dist_lock.release()
+      if fsutil.file_exists(old_dist, true)
+        _ = fs.remove_all(old_dist)
+      end
+    end
+  end
+
+  def do_steampipe_fixups() -> Void
+    fixups_json = @base_dir + "steampipe_fixups.json"
+    fixups_mtime = @base_dir + "files/steampipe_fixups_mtime"
+    if !fsutil.file_exists(fixups_json, true)
+      return
+    end
+    if !@dist_lock.acquire()
+      return
+    end
+    defer @dist_lock.release()
+
+    cur_mtime = str.trim(fs.read_file(fixups_mtime) ?? "")
+    new_mtime = fsutil.get_mtime_str(fixups_json)
+    if cur_mtime != new_mtime
+      if steampipe.steampipe_restore(@base_dir, fixups_json)
+        _ = fs.write_file(fixups_mtime, "#{new_mtime}\n")
+      end
+    end
+  end
+
+  def missing_default_prefix() -> Bool
+    !fsutil.is_dir(@default_pfx_dir)
+  end
+
+  def make_default_prefix(session: Session) -> Void
+    if !@dist_lock.acquire()
+      return
+    end
+    defer @dist_lock.release()
+    if !self.missing_default_prefix()
+      return
+    end
+    local_env = posix.clone_env_map(session.env_map)
+    local_env.set("VODKAPREFIX", @default_pfx_dir)
+    local_env.set("VODKADEBUG", "-all")
+    if fsutil.file_exists(@vodka_boot_bin, true)
+      _ = session.run_proc([@vodka_boot_bin], local_env)
+    else
+      _ = session.run_proc([@vodka_bin, "vodkaboot"], local_env)
+    end
+    _ = session.run_proc([@vodka_server_bin, "-w"], local_env)
+  end
+end
+
+class CompatData
+  base_dir: String
+  prefix_dir: String
+  creation_sync_guard: String
+  version_file: String
+  config_info_file: String
+  fex_config_file: String
+  tracked_files_file: String
+  prefix_lock: FileLock
+  old_machine_guid: String
+  has_old_machine_guid: Bool
+  steam_in_pfx_dir: String
+
+  def initialize(compat_data_path: String)
+    base = str.trim_right(compat_data_path, "/") + "/"
+    @base_dir = base
+    @prefix_dir = base + "pfx/"
+    @creation_sync_guard = base + "pfx/creation_sync_guard"
+    @version_file = base + "version"
+    @config_info_file = base + "config_info"
+    @fex_config_file = base + "proton-fex-config.json"
+    @tracked_files_file = base + "tracked_files"
+    @prefix_lock = FileLock.new(base + "pfx.lock")
+    @old_machine_guid = ""
+    @has_old_machine_guid = false
+    @steam_in_pfx_dir = "drive_c/Program Files (x86)/Steam/"
+  end
+
+  def remove_tracked_files() -> Void
+    if !fsutil.file_exists(@tracked_files_file, true)
+      log_msg("Prefix has no tracked_files??")
+      return
+    end
+    raw = fs.read_file(@tracked_files_file)
+    if raw == nil
+      return
+    end
+    dirs = Array[String].new()
+    lines = str.split(raw, '\n')
+    i: Usize = 0
+    while i < lines.len
+      rel = str.trim(lines[i])
+      if rel.len > 0
+        p = @prefix_dir + rel
+        if fsutil.file_exists(p, false)
+          if fsutil.is_symlink(p) or !fsutil.is_dir(p)
+            _ = fs.remove(p)
+          else
+            dirs.push(p)
+          end
+        end
+      end
+      i += 1
+    end
+    j: Usize = 0
+    while j < dirs.len
+      _ = fs.rmdir(dirs[j])
+      j += 1
+    end
+    _ = fs.remove(@tracked_files_file)
+    _ = fs.remove(@version_file)
+  end
+
+  def upgrade_pfx(old_ver: String, has_old_ver: Bool) -> Void
+    if has_old_ver and old_ver == current_prefix_version
+      return
+    end
+    old_disp = "None"
+    if has_old_ver
+      old_disp = old_ver
+    end
+    log_msg("Upgrading prefix from #{old_disp} to #{current_prefix_version} (#{@base_dir})")
+    if !has_old_ver
+      return
+    end
+    dash = str.index_of(old_ver, "-")
+    if dash == nil
+      log_msg("Prefix has an invalid version?! You may want to back up user files and delete this prefix.")
+      return
+    end
+    old_proton_ver = old_ver.slice(0, dash).to_string
+    old_prefix_ver_str = old_ver.slice(dash + 1, old_ver.len).to_string
+    dot = str.index_of(old_proton_ver, ".")
+    if dot == nil
+      log_msg("Prefix has an invalid version?! You may want to back up user files and delete this prefix.")
+      _ = fs.write_file(@creation_sync_guard, "")
+      fsutil.sync_fs()
+      return
+    end
+    old_maj_opt = str.parse_i64(old_proton_ver.slice(0, dot).to_string)
+    old_min_opt = str.parse_i64(old_proton_ver.slice(dot + 1, old_proton_ver.len).to_string)
+    old_pfx_opt = str.parse_i64(old_prefix_ver_str)
+    if old_maj_opt == nil or old_min_opt == nil or old_pfx_opt == nil
+      _ = fs.write_file(@creation_sync_guard, "")
+      fsutil.sync_fs()
+      return
+    end
+    old_maj = old_maj_opt
+    old_min = old_min_opt
+    old_pfx_ver = old_pfx_opt
+
+    new_maj: I64 = 11
+    new_min: I64 = 0
+    if new_maj < old_maj or (new_maj == old_maj and new_min < old_min)
+      log_msg("Removing newer prefix")
+      sysreg = @prefix_dir + "system.reg"
+      rr = reg.get_replace_reg_value(sysreg, "Software\\\\Microsoft\\\\Cryptography", "MachineGuid", nil)
+      if rr.found
+        @old_machine_guid = rr.old_val
+        @has_old_machine_guid = true
+      end
+      self.remove_tracked_files()
+      ubi = path.join(@prefix_dir, "drive_c/Program Files (x86)/Ubisoft/Ubisoft Game Launcher/version.txt")
+      if fsutil.is_regular_file(ubi)
+        _ = fs.remove(ubi)
+      end
+      _ = fs.remove(@creation_sync_guard)
+      return
+    end
+
+    if old_proton_ver == "3.7" and old_prefix_ver_str == "1"
+      k32 = path.join(@prefix_dir, "drive_c/windows/syswow64/kernel32.dll")
+      if !fsutil.file_exists(k32, true)
+        log_msg("Detected broken 64-bit-only installation, re-creating prefix.")
+        _ = fs.remove_all(@prefix_dir)
+        return
+      end
+    end
+
+    netfx = path.join(@prefix_dir, "drive_c/windows/Microsoft.NET/NETFXRepair.exe")
+    mscoree = path.join(@prefix_dir, "drive_c/windows/system32/mscoree.dll")
+    if fsutil.file_exists(netfx, true) and pe.is_vodka_builtin_dll(mscoree)
+      log_msg("Broken .NET installation detected, switching to vodka-mono.")
+      _ = fs.remove_all(path.join(@prefix_dir, "drive_c/windows/Microsoft.NET"))
+    end
+
+    sysreg_fp = @prefix_dir + "system.reg"
+    if (old_maj < 4 or (old_maj == 4 and old_min == 11)) and old_pfx_ver < 2
+      log_msg("Removing old xinput registry entries.")
+      raw = fs.read_file(sysreg_fp)
+      if raw != nil
+        out = StringBuf.new()
+        lines = split_lines_keep_nl(raw)
+        i: Usize = 0
+        while i < lines.len
+          line = lines[i]
+          if str.starts_with(line, "[") and str.contains(line, "CurrentControlSet") and str.contains(line, "IG_")
+            if str.contains(line, "DeviceClasses")
+              line = replace_once(line, "DeviceClasses", "DeviceClasses_old")
+            elsif str.contains(line, "Enum")
+              line = replace_once(line, "Enum", "Enum_old")
+            end
+          end
+          out.push_str(line)
+          i += 1
+        end
+        _ = fs.write_file(sysreg_fp + ".new", out.to_string())
+        if !fs.rename(sysreg_fp, sysreg_fp + ".old")
+          _ = fs.remove(sysreg_fp)
+        end
+        _ = fs.rename(sysreg_fp + ".new", sysreg_fp)
+      end
+    end
+
+    need_dde = (old_maj < 6 or (old_maj == 6 and old_min < 3) or (old_maj == 6 and old_min == 3 and old_pfx_ver < 3))
+    need_gpu_svc = (old_maj < 11)
+    if need_dde or need_gpu_svc
+      if need_dde
+        log_msg("Removing ShellExecute DDE registry entries.")
+      end
+      if need_gpu_svc
+        log_msg("Removing sharedgpures.sys service.")
+      end
+      dde_prefixes = [
+        "[Software\\\\Classes\\\\htmlfile\\\\shell\\\\open\\\\ddeexec",
+        "[Software\\\\Classes\\\\pdffile\\\\shell\\\\open\\\\ddeexec",
+        "[Software\\\\Classes\\\\xmlfile\\\\shell\\\\open\\\\ddeexec",
+        "[Software\\\\Classes\\\\ftp\\\\shell\\\\open\\\\ddeexec",
+        "[Software\\\\Classes\\\\http\\\\shell\\\\open\\\\ddeexec",
+        "[Software\\\\Classes\\\\https\\\\shell\\\\open\\\\ddeexec"
+      ]
+      dde_wb = "@=\"\\\"C:\\\\windows\\\\system32\\\\vodkabrowser.exe\\\" -nohome\""
+      gpu_keys = [
+        "[System\\\\ControlSet001\\\\Services\\\\SharedGpuResources]",
+        "[System\\\\CurrentControlSet\\\\Services\\\\SharedGpuResources]"
+      ]
+      raw = fs.read_file(sysreg_fp)
+      if raw != nil
+        out = StringBuf.new()
+        deleting_key = false
+        lines = split_lines_keep_nl(raw)
+        i: Usize = 0
+        while i < lines.len
+          line = lines[i]
+          if deleting_key
+            if !str.starts_with(line, "[")
+              i += 1
+              next
+            end
+            deleting_key = false
+          end
+          if need_gpu_svc
+            sp = str.index_of(line, " ")
+            first_tok = line
+            if sp != nil
+              first_tok = line.slice(0, sp).to_string
+            end
+            if quirks.contains(gpu_keys, first_tok)
+              deleting_key = true
+              i += 1
+              next
+            end
+          end
+          if !need_dde
+            out.push_str(line)
+            i += 1
+            next
+          end
+          matched_dde = false
+          di: Usize = 0
+          while di < dde_prefixes.len
+            if str.starts_with(line, dde_prefixes[di])
+              out.push_str(replace_once(line, "ddeexec", "ddeexec_old"))
+              matched_dde = true
+              break
+            end
+            di += 1
+          end
+          if matched_dde
+            i += 1
+            next
+          end
+          if str.trim_right(line, " \t\r\n") == dde_wb
+            out.push_str(replace_once(line, "-nohome", "%1"))
+            i += 1
+            next
+          end
+          out.push_str(line)
+          i += 1
+        end
+        _ = fs.write_file(sysreg_fp + ".new", out.to_string())
+        bak_fp = "#{@prefix_dir}system.reg.#{random_hex_u32_str()}.old"
+        if !fs.rename(sysreg_fp, bak_fp)
+          log_msg("Failed to back up old system.reg. Simply deleting it.")
+          _ = fs.remove(sysreg_fp)
+        end
+        _ = fs.rename(sysreg_fp + ".new", sysreg_fp)
+      end
+    end
+
+    if old_maj < 10 or (old_maj == 10 and old_min == 0 and old_pfx_ver < 105)
+      _ = fs.write_file(@creation_sync_guard, "")
+      fsutil.sync_fs()
+    end
+
+    stale_builtins = [
+      "drive_c/windows/system32/amd_ags_x64.dll",
+      "drive_c/windows/syswow64/amd_ags_x64.dll",
+      "drive_c/windows/system32/ir50_32.dll",
+      "drive_c/windows/syswow64/ir50_32.dll"
+    ]
+    si: Usize = 0
+    while si < stale_builtins.len
+      p = @prefix_dir + stale_builtins[si]
+      if fsutil.file_exists(p, false) and pe.is_vodka_builtin_dll(p)
+        log_msg("Removing stale builtin #{p}")
+        _ = fs.remove(p)
+      end
+      si += 1
+    end
+
+    stale_vkd3d = [
+      "drive_c/windows/system32/libvkd3d-1.dll",
+      "drive_c/windows/syswow64/libvkd3d-1.dll",
+      "drive_c/windows/system32/libvkd3d-shader-1.dll",
+      "drive_c/windows/syswow64/libvkd3d-shader-1.dll"
+    ]
+    vi: Usize = 0
+    while vi < stale_vkd3d.len
+      p = @prefix_dir + stale_vkd3d[vi]
+      if fsutil.file_exists(p, false)
+        log_msg("Removing stale vkd3d dll #{p}")
+        _ = fs.remove(p)
+      end
+      vi += 1
+    end
+  end
+
+  def pfx_copy(src: String, dst: String, dll_copy: Bool) -> Void
+    if fsutil.is_symlink(src)
+      rl = fs.readlink(src)
+      match rl
+      when .ok(target_raw)
+        target = target_raw
+        if pe.dirname_ends_with_vodka_lib_dir(target)
+          if !str.starts_with(target, "/")
+            target = fsutil.clean_path(path.join(path.dirname(src), target))
+          else
+            target = fsutil.clean_path(target)
+          end
+        end
+        if dll_copy
+          try_copy_file(src, dst)
+        else
+          _ = fs.mkdir_all(path.dirname(dst))
+          _ = fs.symlink(target, dst)
+        end
+      when .err(_)
+        return
+      end
+    else
+      try_copy_file(src, dst)
+    end
+  end
+
+  def copy_pfx_walk(cur_src: String, default_pfx_dir: String, tracked: StringBuf) -> Void
+    rel_raw = ""
+    if str.starts_with(cur_src, default_pfx_dir)
+      rel_raw = fsutil.trim_left_slashes(cur_src.slice(default_pfx_dir.len, cur_src.len).to_string)
+    end
+    rel_dir = ""
+    dst_dir = @prefix_dir
+    if rel_raw.len > 0
+      rel_dir = rel_raw + "/"
+      dst_dir = @prefix_dir + rel_raw
+    end
+    if !fsutil.file_exists(dst_dir, true)
+      _ = fs.mkdir_all(dst_dir)
+      tracked.push_str(rel_dir)
+      tracked.push_byte('\n')
+    end
+    res = fs.list_dir(cur_src)
+    match res
+    when .ok(entries)
+      i: Usize = 0
+      while i < entries.len
+        nm = entries[i].name
+        s = path.join(cur_src, nm)
+        d = path.join(dst_dir, nm)
+        if fsutil.is_symlink(s)
+          if !fsutil.file_exists(d, true)
+            self.pfx_copy(s, d, false)
+            if !fsutil.is_dir(s)
+              tracked.push_str(rel_dir)
+              tracked.push_str(nm)
+              tracked.push_byte('\n')
+            end
+          end
+        elsif fsutil.is_dir(s)
+          self.copy_pfx_walk(s, default_pfx_dir, tracked)
+        else
+          if !fsutil.file_exists(d, true)
+            self.pfx_copy(s, d, false)
+            tracked.push_str(rel_dir)
+            tracked.push_str(nm)
+            tracked.push_byte('\n')
+          end
+        end
+        i += 1
+      end
+    when .err(_)
+      return
+    end
+  end
+
+  def copy_pfx(proton: Pisco) -> Void
+    tracked = StringBuf.new()
+    self.copy_pfx_walk(proton.default_pfx_dir, proton.default_pfx_dir, tracked)
+    _ = fs.write_file(@tracked_files_file, tracked.to_string())
+    ts_path = path.join(@prefix_dir, ".update-timestamp")
+    _ = fs.write_file(ts_path, fsutil.get_mtime_str(proton.vodka_inf))
+  end
+
+  def update_builtin_libs_walk(
+    cur_src: String,
+    default_pfx_dir: String,
+    pats: Array[String],
+    prev_tracked: StrMap,
+    append_buf: StringBuf
+  ) -> Void
+    rel_raw = ""
+    if str.starts_with(cur_src, default_pfx_dir)
+      rel_raw = fsutil.trim_left_slashes(cur_src.slice(default_pfx_dir.len, cur_src.len).to_string)
+    end
+    rel_dir = ""
+    dst_dir = @prefix_dir
+    if rel_raw.len > 0
+      rel_dir = rel_raw + "/"
+      dst_dir = @prefix_dir + rel_raw
+    end
+    if !fsutil.file_exists(dst_dir, true)
+      _ = fs.mkdir_all(dst_dir)
+      append_buf.push_str(rel_dir)
+      append_buf.push_byte('\n')
+    end
+    res = fs.list_dir(cur_src)
+    match res
+    when .ok(entries)
+      i: Usize = 0
+      while i < entries.len
+        nm = entries[i].name
+        s = path.join(cur_src, nm)
+        d = path.join(dst_dir, nm)
+        if !fsutil.is_symlink(s) and fsutil.is_dir(s)
+          self.update_builtin_libs_walk(s, default_pfx_dir, pats, prev_tracked, append_buf)
+          i += 1
+          next
+        end
+        if !pe.is_vodka_builtin_dll(s)
+          i += 1
+          next
+        end
+        if pe.is_replaceable_builtin_dll(d)
+          _ = fs.remove(d)
+        elsif fsutil.file_exists(d, false)
+          i += 1
+          next
+        else
+          _ = fs.mkdir_all(dst_dir)
+        end
+
+        do_copy = false
+        pi: Usize = 0
+        while pi < pats.len
+          if pats[pi].len > 0 and fsutil.fnmatch(nm, pats[pi])
+            do_copy = true
+            break
+          end
+          pi += 1
+        end
+        self.pfx_copy(s, d, do_copy)
+        tracked_name = rel_dir + nm
+        if !prev_tracked.has(tracked_name)
+          append_buf.push_str(tracked_name)
+          append_buf.push_byte('\n')
+        end
+        i += 1
+      end
+    when .err(_)
+      return
+    end
+  end
+
+  def update_builtin_libs(proton: Pisco, dll_copy_patterns: String) -> Void
+    pats = str.split(dll_copy_patterns, ',')
+    prev_tracked = StrMap.new()
+    raw = fs.read_file(@tracked_files_file)
+    if raw != nil
+      lines = str.split(raw, '\n')
+      i: Usize = 0
+      while i < lines.len
+        t = str.trim(lines[i])
+        if t.len > 0
+          prev_tracked.set(t, "1")
+        end
+        i += 1
+      end
+    end
+    append_buf = StringBuf.new()
+    self.update_builtin_libs_walk(proton.default_pfx_dir, proton.default_pfx_dir, pats, prev_tracked, append_buf)
+    if append_buf.len() > 0
+      _ = fsutil.append_file(@tracked_files_file, append_buf.to_string())
+    end
+  end
+
+  def create_fonts_symlinks(proton: Pisco, sgi: String) -> Void
+    winfonts = path.join(@prefix_dir, "drive_c/windows/Fonts")
+    _ = fs.mkdir_all(winfonts)
+    use_alt_arial = (sgi == "1313860" or sgi == "1506830")
+    fdirs = [proton.fonts_dir, proton.vodka_fonts_dir]
+    fi: Usize = 0
+    while fi < fdirs.len
+      fdir = fdirs[fi]
+      res = fs.list_dir(fdir)
+      match res
+      when .ok(entries)
+        i: Usize = 0
+        while i < entries.len
+          font = entries[i].name
+          if str.ends_with(font, ".ttf") or str.ends_with(font, ".ttc")
+            lname = path.join(winfonts, font)
+            fname = path.join(fdir, font)
+            if use_alt_arial and font == "arial.ttf"
+              fname = path.join(path.join(fdir, "alt"), font)
+            end
+            create_symlink(lname, fname)
+          end
+          i += 1
+        end
+      when .err(_)
+        # skip missing dir
+      end
+      fi += 1
+    end
+  end
+
+  def ensure_prefix_registry_hives() -> Void
+    names = ["system.reg", "user.reg", "userdef.reg"]
+    bodies = [default_system_reg(), default_user_reg(), "VODKA REGISTRY Version 2\n"]
+    i: Usize = 0
+    while i < names.len
+      p = @prefix_dir + names[i]
+      existing = fs.read_file(p)
+      if existing == nil or existing.len == 0
+        _ = fs.mkdir_all(path.dirname(p))
+        _ = fs.write_file(p, bodies[i])
+      end
+      i += 1
+    end
+  end
+
+  def ensure_steam_cloud_user_dirs() -> Void
+    required_dirs = [
+      "drive_c/ProgramData",
+      "drive_c/users/Public/Desktop",
+      "drive_c/users/Public/Documents",
+      "drive_c/users/steamuser/AppData/Local",
+      "drive_c/users/steamuser/AppData/LocalLow",
+      "drive_c/users/steamuser/AppData/Roaming",
+      "drive_c/users/steamuser/Documents",
+      "drive_c/users/steamuser/Saved Games",
+      "drive_c/users/steamuser/Desktop",
+      "drive_c/users/steamuser/Downloads",
+      "drive_c/users/steamuser/Music",
+      "drive_c/users/steamuser/Pictures",
+      "drive_c/users/steamuser/Videos",
+      "drive_c/users/steamuser/Temp",
+      "drive_c/users/steamuser/Local Settings",
+      "dosdevices"
+    ]
+    i: Usize = 0
+    while i < required_dirs.len
+      _ = fs.mkdir_all(@prefix_dir + required_dirs[i])
+      i += 1
+    end
+    c_drv = @prefix_dir + "dosdevices/c:"
+    if !fsutil.file_exists(c_drv, false)
+      _ = fs.symlink("../drive_c", c_drv)
+    end
+    z_drv = @prefix_dir + "dosdevices/z:"
+    if !fsutil.file_exists(z_drv, false)
+      _ = fs.symlink("/", z_drv)
+    end
+    self.ensure_prefix_registry_hives()
+  end
+
+  def migrate_user_paths() -> Void
+    self.ensure_steam_cloud_user_dirs()
+    old_rels = [
+      "drive_c/users/steamuser/Local Settings/Application Data",
+      "drive_c/users/steamuser/Application Data",
+      "drive_c/users/steamuser/My Documents"
+    ]
+    new_rels = [
+      "drive_c/users/steamuser/AppData/Local",
+      "drive_c/users/steamuser/AppData/Roaming",
+      "drive_c/users/steamuser/Documents"
+    ]
+    links = [
+      "../AppData/Local",
+      "./AppData/Roaming",
+      "./Documents"
+    ]
+    i: Usize = 0
+    while i < old_rels.len
+      old_rel = old_rels[i]
+      new_p = @prefix_dir + new_rels[i]
+      if fsutil.is_symlink(new_p)
+        rl = fs.readlink(new_p)
+        match rl
+        when .ok(target)
+          if str.ends_with(target, old_rel)
+            _ = fs.remove(new_p)
+          end
+        when .err(_)
+          # ignore
+        end
+      end
+      _ = fs.mkdir_all(new_p)
+
+      old_p = @prefix_dir + old_rel
+      if fsutil.file_exists(old_p, false) and !fsutil.is_symlink(old_p)
+        merge_user_dir(old_p, new_p)
+        _ = fs.rename(old_p, old_p + " BACKUP")
+      end
+      if !fsutil.file_exists(old_p, false)
+        _ = fs.mkdir_all(path.dirname(old_p))
+        _ = fs.symlink(links[i], old_p)
+      elsif fsutil.is_symlink(old_p)
+        rl2 = fs.readlink(old_p)
+        match rl2
+        when .ok(cur)
+          if cur != links[i]
+            _ = fs.remove(old_p)
+            _ = fs.symlink(links[i], old_p)
+          end
+        when .err(_)
+          # ignore
+        end
+      end
+      i += 1
+    end
+  end
+
+  def setup_dir_drive(session: Session, compat_option: String, drive_name: String, dest_dir: String) -> Void
+    drive_path = @prefix_dir + "dosdevices/" + drive_name
+    if session.compat_config.has(compat_option)
+      if dest_dir.len > 0
+        if fsutil.file_exists(drive_path, false)
+          rl = fs.readlink(drive_path)
+          match rl
+          when .ok(cur)
+            if cur != dest_dir
+              _ = fs.remove(drive_path)
+              _ = fs.symlink(dest_dir, drive_path)
+            end
+          when .err(_)
+            _ = fs.remove(drive_path)
+            _ = fs.symlink(dest_dir, drive_path)
+          end
+        else
+          _ = fs.symlink(dest_dir, drive_path)
+        end
+      elsif fsutil.file_exists(drive_path, false)
+        _ = fs.remove(drive_path)
+      end
+    elsif fsutil.file_exists(drive_path, false)
+      _ = fs.remove(drive_path)
+    end
+  end
+
+  def setup_game_and_steam_drives(session: Session) -> Void
+    self.setup_dir_drive(session, "gamedrive", "s:", try_get_game_library_dir(session.env_map))
+    self.setup_dir_drive(session, "steamdrive", "t:", session.env_map.get("STEAM_COMPAT_CLIENT_INSTALL_PATH") ?? "")
+  end
+
+  def setup_openvr_paths(session: Session) -> Void
+    vrpath = ""
+    vr_ov = session.env_map.get("VR_PATHREG_OVERRIDE")
+    if vr_ov != nil
+      vrpath = vr_ov
+      _ = session.env_map.remove("VR_PATHREG_OVERRIDE")
+    else
+      xdg = session.env_map.get("XDG_CONFIG_HOME") ?? ""
+      if xdg.len > 0
+        vrpath = path.join(xdg, "openvr/openvrpaths.vrpath")
+      else
+        home = session.env_map.get("HOME") ?? ""
+        if home.len > 0
+          vrpath = path.join(home, ".config/openvr/openvrpaths.vrpath")
+        end
+      end
+    end
+    if vrpath.len == 0 or !fsutil.file_exists(vrpath, true)
+      return
+    end
+    raw = fs.read_file(vrpath)
+    if raw == nil
+      return
+    end
+    parsed = json.parse(raw)
+    match parsed
+    when .ok(doc)
+      fields_opt = json.as_obj(doc)
+      if fields_opt == nil
+        return
+      end
+      vo = session.env_map.get("VR_OVERRIDE")
+      if vo != nil
+        session.env_map.set("PROTON_VR_RUNTIME", vo)
+        _ = session.env_map.remove("VR_OVERRIDE")
+      else
+        rt_val = json.obj_get(doc, "runtime")
+        if rt_val != nil
+          rt_arr = json.as_arr(rt_val)
+          if rt_arr != nil and rt_arr.len > 0
+            rt0 = json.as_str(rt_arr[0])
+            if rt0 != nil
+              session.env_map.set("PROTON_VR_RUNTIME", rt0)
+            end
+          end
+        end
+      end
+
+      out_fields = Array[JsonField].new()
+      i: Usize = 0
+      while i < fields_opt.len
+        f = fields_opt[i]
+        if f.key == "runtime"
+          i += 1
+          next
+        end
+        if f.key == "config" or f.key == "log"
+          arr = json.as_arr(f.val)
+          if arr != nil
+            conv = Array[JsonValue].new()
+            j: Usize = 0
+            while j < arr.len
+              s = json.as_str(arr[j])
+              if s != nil
+                conv.push(json.j_str("\\??\\unix" + s))
+              end
+              j += 1
+            end
+            out_fields.push(JsonField.new(f.key, json.j_arr(conv)))
+          end
+        else
+          out_fields.push(f)
+        end
+        i += 1
+      end
+      rt_out = Array[JsonValue].new()
+      rt_out.push(json.j_str("C:\\vrclient\\"))
+      rt_out.push(json.j_str("C:\\vrclient"))
+      out_fields.push(JsonField.new("runtime", json.j_arr(rt_out)))
+
+      encoded = json.stringify(json.j_obj(out_fields)) + "\n"
+      out_dir = path.join(@prefix_dir, "drive_c/users/steamuser/AppData/Local/openvr")
+      _ = fs.mkdir_all(out_dir)
+      _ = fs.write_file(path.join(out_dir, "openvrpaths.vrpath"), encoded)
+    when .err(_)
+      return
+    end
+  end
+
+  def setup_prefix(proton: Pisco, session: Session) -> Bool
+    if !@prefix_lock.acquire()
+      return false
+    end
+    defer @prefix_lock.release()
+
+    old_ver = ""
+    has_old_ver = false
+    raw_ver = fs.read_file(@version_file)
+    if raw_ver != nil
+      old_ver = str.trim(raw_ver)
+      has_old_ver = true
+    end
+
+    self.upgrade_pfx(old_ver, has_old_ver)
+
+    if !fsutil.file_exists(@creation_sync_guard, false)
+      drive_c = path.join(@prefix_dir, "drive_c")
+      _ = fs.mkdir_all(drive_c)
+      fsutil.set_dir_casefold_bit(drive_c)
+
+      self.copy_pfx(proton)
+
+      mguid = "\"#{generate_uuid_v4()}\"\n"
+      if @has_old_machine_guid
+        mguid = @old_machine_guid
+      end
+      sysreg = @prefix_dir + "system.reg"
+      _ = reg.get_replace_reg_value(sysreg, "Software\\\\Microsoft\\\\Cryptography", "MachineGuid", mguid)
+      fsutil.sync_fs()
+      _ = fs.write_file(@creation_sync_guard, "")
+      fsutil.sync_fs()
+    end
+
+    self.migrate_user_paths()
+
+    dos_c = path.join(@prefix_dir, "dosdevices/c:")
+    if !fsutil.file_exists(dos_c, false)
+      _ = fs.symlink("../drive_c", dos_c)
+    end
+    dos_z = path.join(@prefix_dir, "dosdevices/z:")
+    if !fsutil.file_exists(dos_z, false)
+      _ = fs.symlink("/", dos_z)
+    end
+
+    steam_linux_path = session.env_map.get("STEAM_COMPAT_CLIENT_INSTALL_PATH") ?? ""
+    if steam_linux_path.len == 0
+      steam_linux_path = session.orig_env.get("STEAM_COMPAT_CLIENT_INSTALL_PATH") ?? ""
+    end
+    use_vodka_gfx = session.compat_config.has("vodkagfx")
+    vdo = session.env_map.get("VODKADLLOVERRIDES") ?? ""
+    use_bitters_dxgi = (!use_vodka_gfx and !str.contains(vdo, "dxgi=b"))
+    disable_nvapi = session.compat_config.has("disablenvapi")
+    force_nvapi = session.compat_config.has("forcenvapi")
+    use_nvapi = (!disable_nvapi or force_nvapi)
+    use_bitters_d3d8 = (!use_vodka_gfx and !str.contains(vdo, "d3d8=b"))
+    builtin_dll_copy = session.orig_env.get("PROTON_DLL_COPY") ?? ""
+    if builtin_dll_copy.len == 0
+      builtin_dll_copy = quirks.default_builtin_dll_copy
+    end
+
+    info_parts = [
+      current_prefix_version,
+      proton.fonts_dir,
+      proton.lib_dir,
+      steam_linux_path,
+      fsutil.get_mtime_str(path.join(path.join(steam_linux_path, "legacycompat"), "steamclient.dll")),
+      fsutil.get_mtime_str(path.join(path.join(steam_linux_path, "legacycompat"), "steamclient64.dll")),
+      fsutil.get_mtime_str(path.join(path.join(steam_linux_path, "legacycompat"), "Steam.dll")),
+      proton.default_pfx_dir,
+      fsutil.get_mtime_str(path.join(proton.default_pfx_dir, "system.reg")),
+      bool_py(use_vodka_gfx),
+      bool_py(use_bitters_dxgi),
+      builtin_dll_copy,
+      bool_py(use_nvapi),
+      bool_py(use_bitters_d3d8)
+    ]
+    prefix_info = str.join(info_parts, "\n")
+
+    old_prefix_info = fs.read_file(@config_info_file) ?? ""
+    ntdll_in_pfx = path.join(@prefix_dir, "drive_c/windows/system32/ntdll.dll")
+    if !has_old_ver or old_ver != current_prefix_version or old_prefix_info != prefix_info or pe.is_foreign_runtime_builtin_dll(ntdll_in_pfx)
+      self.update_builtin_libs(proton, builtin_dll_copy)
+      _ = fs.write_file(@config_info_file, prefix_info)
+    end
+    _ = fs.write_file(@version_file, "#{current_prefix_version}\n")
+
+    sgi = session.orig_env.get("SteamGameId") ?? ""
+    self.create_fonts_symlinks(proton, sgi)
+
+    track_buf = StringBuf.new()
+    defer flush_track_buf(@tracked_files_file, track_buf)
+
+    _ = fs.mkdir_all(@prefix_dir + @steam_in_pfx_dir)
+    copy_std = TryCopyOpts.new(@prefix_dir, true, false, true, true)
+    copy_opt = TryCopyOpts.new(@prefix_dir, true, true, true, true)
+
+    steam_srcs = ["steamclient.dll", "steamclient64.dll", "GameOverlayRenderer64.dll", "SteamService.exe", "Steam.dll"]
+    steam_dsts = ["steamclient.dll", "steamclient64.dll", "GameOverlayRenderer64.dll", "steam.exe", "Steam.dll"]
+    spi: Usize = 0
+    while spi < steam_srcs.len
+      srcf = path.join(path.join(steam_linux_path, "legacycompat"), steam_srcs[spi])
+      if fsutil.is_regular_file(srcf)
+        try_copy(srcf, @steam_in_pfx_dir + steam_dsts[spi], copy_std, track_buf)
+      end
+      spi += 1
+    end
+
+    base_steam_files = ["steamclient64.dll", "GameOverlayRenderer.dll", "GameOverlayRenderer64.dll"]
+    bsi: Usize = 0
+    while bsi < base_steam_files.len
+      sf = base_steam_files[bsi]
+      srcf = proton.base_dir + sf
+      if fsutil.is_regular_file(srcf)
+        try_copy(srcf, @steam_in_pfx_dir + sf, copy_std, track_buf)
+      end
+      bsi += 1
+    end
+
+    if sgi == "754530"
+      udir_src = path.join(steam_linux_path, "userdata")
+      udir_dst = path.join(path.join(@prefix_dir, @steam_in_pfx_dir), "userdata")
+      ures = fs.list_dir(udir_src)
+      match ures
+      when .ok(users)
+        ui: Usize = 0
+        while ui < users.len
+          unm = users[ui].name
+          srcvdf = path.join(path.join(path.join(udir_src, unm), "config"), "localconfig.vdf")
+          dstvdf = path.join(path.join(path.join(udir_dst, unm), "config"), "localconfig.vdf")
+          if fsutil.file_exists(srcvdf, true)
+            _ = fsutil.copy_file(srcvdf, dstvdf)
+          end
+          ui += 1
+        end
+      when .err(_)
+        # ignore
+      end
+    end
+
+    _ = fs.mkdir_all(path.join(@prefix_dir, "drive_c/vrclient/bin"))
+    vr32 = proton.arch_pe_dir("vodka", true) + "vrclient.dll"
+    if fsutil.file_exists(vr32, true)
+      try_copy(vr32, "drive_c/vrclient/bin", copy_opt, track_buf)
+    end
+    vr64 = proton.arch_pe_dir("vodka", false) + "vrclient_x64.dll"
+    if fsutil.file_exists(vr64, true)
+      try_copy(vr64, "drive_c/vrclient/bin", copy_opt, track_buf)
+    end
+    _ = fs.mkdir_all(path.join(@prefix_dir, "drive_c/openxr"))
+    oxr = proton.dist_dir + "share/openxr/vodkaopenxr64.json"
+    if fsutil.file_exists(oxr, true)
+      try_copy(oxr, "drive_c/openxr", copy_std, track_buf)
+    end
+    amd_ffx = proton.contrib_dir + "amdxcffx64.dll"
+    if fsutil.file_exists(amd_ffx, true)
+      try_copy(amd_ffx, "drive_c/windows/system32", copy_opt, track_buf)
+    end
+
+    # Remove foreign runtime symlinks from system32/syswow64 while preserving Pisco links.
+    sys_rels = ["drive_c/windows/system32", "drive_c/windows/syswow64"]
+    sri: Usize = 0
+    while sri < sys_rels.len
+      sys_abs = path.join(@prefix_dir, sys_rels[sri])
+      sres = fs.list_dir(sys_abs)
+      match sres
+      when .ok(ents)
+        ei: Usize = 0
+        while ei < ents.len
+          fp = path.join(sys_abs, ents[ei].name)
+          rl = fs.readlink(fp)
+          match rl
+          when .ok(target)
+            if !str.starts_with(target, proton.base_dir)
+              _ = fs.remove(fp)
+            end
+          when .err(_)
+            # regular file
+          end
+          ei += 1
+        end
+      when .err(_)
+        # ignore
+      end
+      sri += 1
+    end
+
+    bitters_list = Array[String].new()
+    vodka_gfx_list = Array[String].new()
+    if use_vodka_gfx
+      vodka_gfx_list.push("d3d12")
+      vodka_gfx_list.push("d3d11")
+      vodka_gfx_list.push("d3d10")
+      vodka_gfx_list.push("d3d10core")
+      vodka_gfx_list.push("d3d10_1")
+      vodka_gfx_list.push("d3d9")
+    else
+      bitters_list.push("d3d12")
+      bitters_list.push("d3d12core")
+      bitters_list.push("d3d11")
+      bitters_list.push("d3d10core")
+      bitters_list.push("d3d9")
+    end
+    if use_bitters_dxgi
+      bitters_list.push("dxgi")
+    else
+      vodka_gfx_list.push("dxgi")
+    end
+    if use_bitters_d3d8
+      bitters_list.push("d3d8")
+    else
+      vodka_gfx_list.push("d3d8")
+    end
+
+    vgi: Usize = 0
+    while vgi < vodka_gfx_list.len
+      f = vodka_gfx_list[vgi]
+      src64 = proton.arch_pe_dir("vodka", false) + f + ".dll"
+      if !fsutil.file_exists(src64, true)
+        src64 = proton.default_pfx_dir + "drive_c/windows/system32/" + f + ".dll"
+      end
+      try_copy(src64, "drive_c/windows/system32", copy_std, track_buf)
+
+      src32 = proton.arch_pe_dir("vodka", true) + f + ".dll"
+      if !fsutil.file_exists(src32, true)
+        src32 = proton.default_pfx_dir + "drive_c/windows/syswow64/" + f + ".dll"
+      end
+      try_copy(src32, "drive_c/windows/syswow64", copy_std, track_buf)
+      vgi += 1
+    end
+
+    bi: Usize = 0
+    while bi < bitters_list.len
+      f = bitters_list[bi]
+      b_opts = copy_std
+      if f == "d3d12core"
+        b_opts = copy_opt
+      end
+      try_copy(proton.arch_pe_dir("vodka/bitters", false) + f + ".dll", "drive_c/windows/system32", b_opts, track_buf)
+      try_copy(proton.arch_pe_dir("vodka/bitters", true) + f + ".dll", "drive_c/windows/syswow64", b_opts, track_buf)
+      bi += 1
+    end
+
+    tdlls = tonic_dll_names()
+    ti: Usize = 0
+    while ti < tdlls.len
+      f = tdlls[ti]
+      try_copy(proton.arch_pe_dir("vodka/tonic", false) + f + ".dll", "drive_c/windows/system32", copy_opt, track_buf)
+      try_copy(proton.arch_pe_dir("vodka/tonic", true) + f + ".dll", "drive_c/windows/syswow64", copy_opt, track_buf)
+      ti += 1
+    end
+
+    icu_dlls = ["icuin68", "icuuc68", "icudt68"]
+    ii: Usize = 0
+    while ii < icu_dlls.len
+      f = icu_dlls[ii]
+      dst64 = "drive_c/windows/system32/" + f + ".dll"
+      full64 = @prefix_dir + dst64
+      if !fsutil.file_exists(full64, false)
+        track_buf.push_str(dst64 + "\n")
+      end
+      create_symlink(full64, proton.arch_pe_dir("vodka/icu", false) + f + ".dll")
+
+      dst32 = "drive_c/windows/syswow64/" + f + ".dll"
+      full32 = @prefix_dir + dst32
+      if !fsutil.file_exists(full32, false)
+        track_buf.push_str(dst32 + "\n")
+      end
+      create_symlink(full32, proton.arch_pe_dir("vodka/icu", true) + f + ".dll")
+      ii += 1
+    end
+
+    if use_nvapi
+      is_nv_gpu = (session.has_detected_gpu and session.detected_gpu.vendor == Vendor.nvidia)
+      use_fallback = force_nvapi or is_nv_gpu or has_nvidia_kernel_module()
+      fb64 = ""
+      fb32 = ""
+      if use_fallback
+        fb64 = proton.arch_pe_dir("vodka", false)
+        fb32 = proton.arch_pe_dir("vodka", true)
+      end
+      _ = apply_optional_nvapi_with_fallback(
+        session.dll_overrides,
+        @prefix_dir,
+        proton.arch_pe_dir("vodka/nvapi", false),
+        proton.arch_pe_dir("vodka/nvapi", true),
+        fb64,
+        fb32,
+        track_buf
+      )
+    else
+      nv_clean = [
+        "drive_c/windows/system32/nvapi64.dll",
+        "drive_c/windows/system32/nvapi64.dll.debug",
+        "drive_c/windows/system32/nvofapi64.dll",
+        "drive_c/windows/system32/nvofapi64.dll.debug",
+        "drive_c/windows/syswow64/nvapi.dll",
+        "drive_c/windows/syswow64/nvapi.dll.debug"
+      ]
+      ni: Usize = 0
+      while ni < nv_clean.len
+        _ = fs.remove(@prefix_dir + nv_clean[ni])
+        ni += 1
+      end
+    end
+
+    if session.nvidia_vodka_dll_dir.len > 0
+      nvngx_dlls = ["_nvngx.dll", "nvngx.dll"]
+      nxi: Usize = 0
+      while nxi < nvngx_dlls.len
+        try_copy(path.join(session.nvidia_vodka_dll_dir, nvngx_dlls[nxi]), "drive_c/windows/system32", copy_opt, track_buf)
+        nxi += 1
+      end
+    end
+
+    self.setup_game_and_steam_drives(session)
+    self.setup_openvr_paths(session)
+
+    vid_paths = "#{steam_linux_path}/ubuntu12_64/video/:#{steam_linux_path}/ubuntu12_32/video/:#{steam_linux_path}/steamrtarm64/video/"
+    prepend_env(session.env_map, ld_path_var, vid_paths, ":")
+    true
+  end
+
+  def sync_appcache(session: Session) -> Void
+    sgi = session.orig_env.get("SteamGameId") ?? ""
+    if sgi.len == 0
+      return
+    end
+    steam_linux_path = session.env_map.get("STEAM_COMPAT_CLIENT_INSTALL_PATH") ?? ""
+    if steam_linux_path.len == 0
+      steam_linux_path = session.orig_env.get("STEAM_COMPAT_CLIENT_INSTALL_PATH") ?? ""
+    end
+    if steam_linux_path.len == 0
+      return
+    end
+    dst = @prefix_dir + @steam_in_pfx_dir + "appcache"
+    _ = fs.remove(dst)
+    dst_lib = path.join(path.join(dst, "librarycache"), sgi)
+    src_lib = path.join(path.join(path.join(steam_linux_path, "appcache"), "librarycache"), sgi)
+    _ = fsutil.dir_sync(dst_lib, src_lib)
+  end
+end
+
+def bool_py(b: Bool) -> String
+  if b
+    return "True"
+  end
+  "False"
+end
+
+def flush_track_buf(tracked_path: String, buf: StringBuf) -> Void
+  if buf.len() > 0
+    _ = fsutil.append_file(tracked_path, buf.to_string())
+  end
+end
+
+class Session
+  orig_env: StrMap
+  env_map: StrMap
+  dll_overrides: StrMap
+  compat_config: StrMap
+  cmdline_append: Array[String]
+  log_fd: I32
+  nvidia_vodka_dll_dir: String
+  has_detected_gpu: Bool
+  detected_gpu: Descriptor
+  has_gpu_topology: Bool
+  gpu_topology: SystemTopology
+  gpu_env_plan: VendorEnvPlan?
+  host_distro: Info
+  solus_lsi_active: Bool
+  remote_debug_cmd: Array[String]
+
+  def initialize(@orig_env: StrMap)
+    @env_map = posix.clone_env_map(@orig_env)
+    @dll_overrides = StrMap.new()
+    @compat_config = StrMap.new()
+    @cmdline_append = Array[String].new()
+    @log_fd = -1
+    @nvidia_vodka_dll_dir = ""
+    @has_detected_gpu = false
+    @detected_gpu = gpu.classify_pci_ids(0, 0)
+    @has_gpu_topology = false
+    @gpu_topology = SystemTopology.new(@detected_gpu, @detected_gpu, false, false, HybridMode.none)
+    @gpu_env_plan = nil
+    @host_distro = Info.new(Family.other, "", "", false)
+    @solus_lsi_active = false
+    @remote_debug_cmd = Array[String].new()
+
+    @dll_overrides.set("steam.exe", "b")
+    @dll_overrides.set("dotnetfx35.exe", "b")
+    @dll_overrides.set("dotnetfx35setup.exe", "b")
+    @dll_overrides.set("beclient.dll", "b,n")
+    @dll_overrides.set("beclient_x64.dll", "b,n")
+    @dll_overrides.set("vodkabth.sys", "d")
+
+    sgi = @orig_env.get("SteamGameId") ?? ""
+    if sgi == "352130"
+      _ = @dll_overrides.remove("steam.exe")
+    end
+    if sgi != "2767030" and sgi != "2274200"
+      @dll_overrides.set("opencl", "n,d")
+    end
+
+    appid = @orig_env.get("SteamAppId") ?? ""
+    if appid.len > 0
+      if quirks.contains(quirks.nomfdxgiman_appids(), appid)
+        @compat_config.set("nomfdxgiman", "1")
+      end
+      if quirks.contains(quirks.noopwr_appids(), appid)
+        @compat_config.set("noopwr", "1")
+      end
+      if quirks.contains(quirks.noforcelgadd_appids(), appid)
+        @compat_config.set("noforcelgadd", "1")
+      end
+      if quirks.contains(quirks.hidevggpu_appids(), appid)
+        @compat_config.set("hidevggpu", "1")
+      end
+      if quirks.contains(quirks.hideintelgpu_appids(), appid)
+        @compat_config.set("hideintelgpu", "1")
+      end
+      if quirks.contains(quirks.heapdelayfree_appids(), appid)
+        @compat_config.set("heapdelayfree", "1")
+      end
+      if quirks.contains(quirks.heapzeromemory_appids(), appid)
+        @compat_config.set("heapzeromemory", "1")
+      end
+      if quirks.contains(quirks.heaptopdown_appids(), appid)
+        @compat_config.set("heaptopdown", "1")
+      end
+      if quirks.contains(quirks.nofsync_appids(), appid)
+        @compat_config.set("nofsync", "1")
+        @compat_config.set("noesync", "1")
+      end
+      if quirks.contains(quirks.disablenvapi_appids(), appid)
+        @compat_config.set("disablenvapi", "1")
+      end
+      if quirks.contains(quirks.disablenvapi_non_nvidia_appids(), appid) and !has_nvidia_kernel_module()
+        @compat_config.set("disablenvapi", "1")
+      end
+      if quirks.contains(quirks.hidenvgpu_appids(), appid)
+        @compat_config.set("hidenvgpu", "1")
+      end
+      if quirks.contains(quirks.forcenvapi_appids(), appid)
+        @compat_config.set("forcenvapi", "1")
+      end
+      if quirks.contains(quirks.hideapu_appids(), appid)
+        @compat_config.set("hideapu", "1")
+      end
+      if quirks.contains(quirks.fnad3d11_appids(), appid)
+        @compat_config.set("fnad3d11", "1")
+      end
+    end
+
+    @compat_config.set("gamedrive", "1")
+    cid = @orig_env.get("STEAM_COMPAT_APP_ID") ?? ""
+    if cid.len > 0
+      if quirks.contains(quirks.noxalia_compat_appids(), cid)
+        @compat_config.set("noxalia", "1")
+      end
+      if quirks.contains(quirks.nohardwarescheduling_compat_appids(), cid)
+        @compat_config.set("nohardwarescheduling", "1")
+      end
+      gamefixes.apply_compat_flags(cid, @compat_config)
+    elsif appid.len > 0
+      gamefixes.apply_compat_flags(appid, @compat_config)
+    end
+
+    cfg_in = @orig_env.get("STEAM_COMPAT_CONFIG") ?? ""
+    if cfg_in.len > 0
+      rest = cfg_in
+      while rest.len > 0
+        cur = rest
+        idx = str.index_of(rest, ",")
+        if idx != nil
+          cur = rest.slice(0, idx).to_string
+          rest = rest.slice(idx + 1, rest.len).to_string
+        else
+          rest = ""
+        end
+        if str.starts_with(cur, "cmdlineappend:")
+          while comma_escaped(cur) and rest.len > 0
+            chunk = rest
+            cidx = str.index_of(rest, ",")
+            if cidx != nil
+              chunk = rest.slice(0, cidx).to_string
+              rest = rest.slice(cidx + 1, rest.len).to_string
+            else
+              rest = ""
+            end
+            cur = cur.slice(0, cur.len - 1).to_string + "," + chunk
+          end
+          unesc = str.replace_all(cur.slice(14, cur.len).to_string, "\\\\", "\\")
+          @cmdline_append.push(unesc)
+        elsif cur.len > 0
+          @compat_config.set(cur, "1")
+        end
+      end
+    end
+
+    if !@compat_config.has("noforcelgadd")
+      @compat_config.set("forcelgadd", "1")
+    end
+
+    topo_env = @env_map.get("PROTON_CPU_TOPOLOGY")
+    if topo_env != nil
+      @env_map.set("VODKA_CPU_TOPOLOGY", topo_env)
+    else
+      lim = quirks.lookup_cpu_limit(sgi)
+      if lim != nil
+        @env_map.set("VODKA_CPU_TOPOLOGY", lim)
+      elsif !@env_map.has("VODKA_CPU_TOPOLOGY") and env.arch_name() == "aarch64"
+        aff = posix.get_current_cpu_affinity()
+        if aff.len > 0
+          @env_map.set("VODKA_CPU_TOPOLOGY", aff)
+        end
+      end
+    end
+
+    if !@env_map.has("VODKA_HIDE_AMD_GPU") and sgi == "1282690"
+      @env_map.set("VODKA_HIDE_AMD_GPU", "1")
+    end
+    if !@env_map.has("VODKA_HIDE_AMD_CPU") and (sgi == "17300" or sgi == "17340")
+      @env_map.set("VODKA_HIDE_AMD_CPU", "1")
+    end
+    if !@env_map.has("VODKA_DISABLE_GAMESCOPE_MAX_SIZE_HACK") and (sgi == "3754990" or sgi == "3495730")
+      @env_map.set("VODKA_DISABLE_GAMESCOPE_MAX_SIZE_HACK", "1")
+    end
+  end
+
+  def init_vodka(proton: Pisco, compat: CompatData) -> Void
+    lc = @env_map.get("HOST_LC_ALL") ?? ""
+    if lc.len > 0
+      @env_map.set("LC_ALL", lc)
+    else
+      _ = @env_map.remove("LC_ALL")
+    end
+    svg = @env_map.get("SteamVirtualGamepadInfo_Proton")
+    if svg != nil and !@env_map.has("SteamVirtualGamepadInfo")
+      @env_map.set("SteamVirtualGamepadInfo", svg)
+    end
+    if !@env_map.has("PROTON_USE_WOW64")
+      if quirks.contains(quirks.wow64_game_ids(), @env_map.get("SteamGameId") ?? "")
+        @env_map.set("PROTON_USE_WOW64", "1")
+      end
+    end
+    _ = @env_map.remove("VODKA_ARCH")
+    if env.arch_name() == "x86_64" and (@env_map.get("PROTON_USE_WOW64") ?? "") == "1"
+      @env_map.set("VODKA_ARCH", "wow64")
+    end
+    if !@orig_env.has("ORIG_" + ld_path_var)
+      @env_map.set("ORIG_" + ld_path_var, @orig_env.get(ld_path_var) ?? "")
+    end
+    ld_lib_path = "#{proton.lib_dir}x86_64-linux-gnu:#{proton.lib_dir}aarch64-linux-gnu:#{proton.lib_dir}i386-linux-gnu"
+    prepend_env(@env_map, ld_path_var, ld_lib_path, ":")
+
+    @host_distro = distro.detect()
+    @solus_lsi_active = distro.is_solus_lsi_active(@env_map, @host_distro, distro.solus_lsi_markers())
+
+    detected_steam = steamrt.detect_steam_client_path(@env_map)
+    if detected_steam.len > 0
+      if !@env_map.has("STEAM_COMPAT_CLIENT_INSTALL_PATH")
+        @env_map.set("STEAM_COMPAT_CLIENT_INSTALL_PATH", detected_steam)
+      end
+      if !steamrt.host_steam_runtime_disabled(@env_map)
+        steam_libs = steamrt.discover_local_steam_lib_dirs_for_distro(detected_steam, @solus_lsi_active)
+        if steam_libs.len > 0
+          append_env(@env_map, ld_path_var, steam_libs, ":")
+        end
+      end
+    end
+
+    use_vodka_gfx = @compat_config.has("vodkagfx")
+    base_dll_path = build_vodka_dll_path(proton.lib_dir, !use_vodka_gfx, @orig_env.get("VODKADLLPATH") ?? "")
+    host_rt_dir = steamrt.discover_host_runtime_dll_dir(@env_map, detected_steam)
+    @env_map.set("VODKADLLPATH", steamrt.append_fallback_dll_dir(base_dll_path, host_rt_dir))
+    @env_map.set("VODKALOADER", proton.vodka_bin)
+    @env_map.set("VODKASERVER", proton.vodka_server_bin)
+
+    @env_map.set("GST_PLUGIN_SYSTEM_PATH_1_0", append_host_gstreamer_plugin_paths(@env_map, proton.bundled_gstreamer_plugin_path()))
+    @env_map.set("VODKA_GST_REGISTRY_DIR", compat.base_dir + "gstreamer-1.0/")
+
+    mpath = @orig_env.get("STEAM_COMPAT_MEDIA_PATH") ?? ""
+    if mpath.len > 0
+      _ = fs.remove(path.join(mpath, "audio.foz"))
+      @env_map.set("MEDIACONV_AUDIO_DUMP_FILE", path.join(mpath, "audiov2.foz"))
+      @env_map.set("MEDIACONV_VIDEO_DUMP_FILE", path.join(mpath, "video.foz"))
+    end
+    tmpath = @orig_env.get("STEAM_COMPAT_TRANSCODED_MEDIA_PATH") ?? ""
+    if tmpath.len > 0
+      @env_map.set("MEDIACONV_AUDIO_TRANSCODED_FILE", path.join(tmpath, "transcoded_audio.foz"))
+      no_vid = @orig_env.get("PROTON_MEDIACONV_NO_VIDEO")
+      if no_vid == nil or no_vid == "0"
+        @env_map.set("MEDIACONV_VIDEO_TRANSCODED_FILE", path.join(tmpath, "transcoded_video.foz"))
+      end
+    end
+    @env_map.set("MEDIACONV_BLANK_VIDEO_FILE", proton.media_dir + "blank.mkv")
+    @env_map.set("MEDIACONV_BLANK_AUDIO_FILE", proton.media_dir + "blank.ptna")
+  end
+
+  def check_env(env_name: String, config_name: String) -> Bool
+    val = @env_map.get(env_name)
+    if val == nil
+      return false
+    end
+    if nonzero(val)
+      @compat_config.set(config_name, "1")
+    else
+      _ = @compat_config.remove(config_name)
+    end
+    true
+  end
+
+  def setup_logging() -> Bool
+    base_dir = @env_map.get("PROTON_LOG_DIR") ?? ""
+    if base_dir.len == 0
+      base_dir = @orig_env.get("HOME") ?? ""
+    end
+    if base_dir.len == 0
+      base_dir = "/tmp"
+    end
+    sgi = @env_map.get("SteamGameId") ?? ""
+    if sgi.len == 0
+      sgi = "0"
+    end
+    _ = fs.mkdir_all(base_dir)
+    log_path = path.join(base_dir, "steam-#{sgi}.log")
+    fd = posix.open_fd(log_path, posix.o_creat | posix.o_wronly | posix.o_trunc, 420)
+    if fd < 0
+      return false
+    end
+    @log_fd = fd
+    true
+  end
+
+  def write_log(text: String) -> Void
+    if @log_fd >= 0
+      _ = posix.write_fd(@log_fd, text)
+    end
+  end
+
+  def close_log() -> Void
+    if @log_fd >= 0
+      posix.close_fd(@log_fd)
+      @log_fd = -1
+    end
+  end
+
+  def init_session(proton: Pisco, compat: CompatData, update_prefix_files: Bool) -> Bool
+    @env_map.set("VODKAPREFIX", str.trim_right(compat.prefix_dir, "/"))
+
+    used_user_settings = StrMap.new()
+    entries = settings.load_user_settings(proton.user_settings_py, proton.user_settings_json)
+    if entries == nil
+      log_msg("THERE IS AN ERROR IN YOUR user_settings FILE")
+    else
+      i: Usize = 0
+      while i < entries.len
+        e = entries[i]
+        if !@env_map.has(e.key)
+          @env_map.set(e.key, e.value)
+          used_user_settings.set(e.key, e.value)
+        end
+        i += 1
+      end
+    end
+
+    if used_user_settings.has("PISCO_NO_HOST_GST_PLUGINS")
+      @env_map.set("GST_PLUGIN_SYSTEM_PATH_1_0", append_host_gstreamer_plugin_paths(@env_map, proton.bundled_gstreamer_plugin_path()))
+    end
+
+    # Normalize PISCO_* aliases to PROTON_*
+    alias_keys = Array[String].new()
+    alias_vals = Array[String].new()
+    ek = @env_map.all_keys()
+    eki: Usize = 0
+    while eki < ek.len
+      k = ek[eki]
+      if str.starts_with(k, "PISCO_")
+        alias_keys.push("PROTON_" + k.slice(6, k.len).to_string)
+        alias_vals.push(@env_map.get(k) ?? "")
+      end
+      eki += 1
+    end
+    ai: Usize = 0
+    while ai < alias_keys.len
+      @env_map.set(alias_keys[ai], alias_vals[ai])
+      ai += 1
+    end
+
+    plog = @env_map.get("PROTON_LOG") ?? ""
+    if nonzero(plog)
+      if !@env_map.has("VODKADEBUG")
+        @env_map.set("VODKADEBUG", "+timestamp,+pid,+tid,+seh,+unwind,+threadname,+debugstr,+loaddll,+mscoree")
+      end
+      if !@env_map.has("BITTERS_LOG_LEVEL")
+        @env_map.set("BITTERS_LOG_LEVEL", "info")
+      end
+      if !@env_map.has("VODKA_MONO_TRACE")
+        @env_map.set("VODKA_MONO_TRACE", "E:System.NotImplementedException")
+      end
+      if plog != "1"
+        append_env(@env_map, "VODKADEBUG", plog, ",")
+      end
+    end
+    if !@env_map.has("VODKADEBUG")
+      @env_map.set("VODKADEBUG", "-all")
+    end
+    if !@env_map.has("BITTERS_LOG_LEVEL")
+      @env_map.set("BITTERS_LOG_LEVEL", "none")
+    end
+
+    if @compat_config.has("vodkagfx11")
+      @compat_config.set("vodkagfx", "1")
+    end
+    if !self.check_env("PROTON_USE_VODKAGFX", "vodkagfx")
+      _ = self.check_env("PROTON_USE_VODKAGFX11", "vodkagfx")
+    end
+    _ = self.check_env("PROTON_NO_D3D11", "nod3d11")
+    _ = self.check_env("PROTON_NO_D3D10", "nod3d10")
+
+    use_vodka_gfx = @compat_config.has("vodkagfx")
+    resolved_base = build_vodka_dll_path(proton.lib_dir, !use_vodka_gfx, @orig_env.get("VODKADLLPATH") ?? "")
+    resolved_host_rt = steamrt.discover_host_runtime_dll_dir(@env_map, @env_map.get("STEAM_COMPAT_CLIENT_INSTALL_PATH") ?? "")
+    @env_map.set("VODKADLLPATH", steamrt.append_fallback_dll_dir(resolved_base, resolved_host_rt))
+
+    _ = self.check_env("PROTON_NO_FSYNC", "nofsync")
+    _ = self.check_env("PROTON_NO_ESYNC", "noesync")
+    _ = self.check_env("PROTON_FORCE_LARGE_ADDRESS_AWARE", "forcelgadd")
+    _ = self.check_env("PROTON_OLD_GL_STRING", "oldglstr")
+    _ = self.check_env("PROTON_HIDE_NVIDIA_GPU", "hidenvgpu")
+    _ = self.check_env("PROTON_HIDE_VANGOGH_GPU", "hidevggpu")
+    _ = self.check_env("PROTON_HIDE_INTEL_GPU", "hideintelgpu")
+    _ = self.check_env("PROTON_SET_GAME_DRIVE", "gamedrive")
+    _ = self.check_env("PROTON_SET_STEAM_DRIVE", "steamdrive")
+    _ = self.check_env("PROTON_NO_XIM", "noxim")
+    _ = self.check_env("PROTON_HEAP_DELAY_FREE", "heapdelayfree")
+    _ = self.check_env("PROTON_HEAP_ZERO_MEMORY", "heapzeromemory")
+    _ = self.check_env("PROTON_DISABLE_NVAPI", "disablenvapi")
+    _ = self.check_env("PROTON_FORCE_NVAPI", "forcenvapi")
+    _ = self.check_env("PROTON_HIDE_APU", "hideapu")
+    _ = self.check_env("PROTON_ENABLE_WAYLAND", "wayland")
+
+    if @compat_config.has("nofsync")
+      _ = @env_map.remove("VODKA_FSYNC")
+    else
+      @env_map.set("VODKA_FSYNC", "1")
+    end
+    if @compat_config.has("noesync")
+      _ = @env_map.remove("VODKA_ESYNC")
+    else
+      @env_map.set("VODKA_ESYNC", "1")
+    end
+    if @compat_config.has("oldglstr")
+      @env_map.set("MESA_EXTENSION_MAX_YEAR", "2003")
+      @env_map.set("__GL_ExtensionStringVersion", "17700")
+    end
+
+    sgi = @orig_env.get("SteamGameId") ?? ""
+    if quirks.contains(quirks.openssl_ia32cap_game_ids(), sgi)
+      @env_map.set("OPENSSL_ia32cap", "~0x20000000")
+    end
+    if quirks.contains(quirks.ddraw_native_game_ids(), sgi)
+      @dll_overrides.set("ddraw", "n,b")
+    end
+    if sgi == "3780660"
+      @dll_overrides.set("dinput", "n,b")
+    end
+    if sgi == "2471120"
+      @dll_overrides.set("winmm", "n,b")
+    end
+    if sgi == "1928420"
+      @dll_overrides.set("gameinput", "d")
+    end
+    if !@env_map.has("PROTON_LIMIT_RESOLUTIONS")
+      if quirks.contains(quirks.limit_res16_game_ids(), sgi)
+        @env_map.set("PROTON_LIMIT_RESOLUTIONS", "16")
+      elsif quirks.contains(quirks.limit_res32_game_ids(), sgi)
+        @env_map.set("PROTON_LIMIT_RESOLUTIONS", "32")
+      end
+    end
+    if !@env_map.has("PROTON_SPOOF_STEAMINPUT_VIDPID") and quirks.contains(quirks.spoof_steam_input_game_ids(), sgi)
+      @env_map.set("PROTON_SPOOF_STEAMINPUT_VIDPID", "1")
+    end
+
+    if @compat_config.has("forcelgadd")
+      @env_map.set("VODKA_LARGE_ADDRESS_AWARE", "1")
+    elsif @compat_config.has("noforcelgadd")
+      @env_map.set("VODKA_LARGE_ADDRESS_AWARE", "0")
+    end
+    if @compat_config.has("heapdelayfree")
+      @env_map.set("VODKA_HEAP_DELAY_FREE", "1")
+    end
+    if @compat_config.has("heapzeromemory")
+      @env_map.set("VODKA_HEAP_ZERO_MEMORY", "1")
+    end
+    if @compat_config.has("heaptopdown")
+      @env_map.set("VODKA_HEAP_TOP_DOWN", "1")
+    end
+    if @compat_config.has("hidevggpu")
+      @env_map.set("VODKA_HIDE_VANGOGH_GPU", "1")
+    end
+    if @compat_config.has("hidenvgpu") and !@compat_config.has("forcenvapi")
+      @env_map.set("VODKA_HIDE_NVIDIA_GPU", "1")
+    end
+    if @compat_config.has("hideintelgpu")
+      @env_map.set("VODKA_HIDE_INTEL_GPU", "1")
+    end
+    if @compat_config.has("hideapu")
+      @env_map.set("VODKA_HIDE_APU", "1")
+    end
+    if @compat_config.has("usenativexinput13")
+      @dll_overrides.set("xinput1_3", "n")
+    end
+    if @compat_config.has("disablelibglesv2")
+      @dll_overrides.set("libglesv2", "d")
+    end
+    if @compat_config.has("nomfdxgiman")
+      @env_map.set("VODKA_DO_NOT_CREATE_DXGI_DEVICE_MANAGER", "1")
+    end
+    if @compat_config.has("noopwr")
+      @env_map.set("VODKA_DISABLE_VULKAN_OPWR", "1")
+    end
+
+    if @compat_config.has("wayland")
+      wd = @env_map.get("WAYLAND_DISPLAY")
+      if wd != nil
+        if wd.len > 0
+          _ = @env_map.remove("DISPLAY")
+        else
+          log_msg("PROTON_ENABLE_WAYLAND is set, but WAYLAND_DISPLAY is empty; falling back to X11.")
+        end
+      else
+        log_msg("PROTON_ENABLE_WAYLAND is set, but WAYLAND_DISPLAY is not set; falling back to X11.")
+      end
+    end
+
+    if !@env_map.has("PROTON_USE_XALIA")
+      if @compat_config.has("noxalia")
+        @env_map.set("PROTON_USE_XALIA", "0")
+      elsif @compat_config.has("xalia")
+        @env_map.set("PROTON_USE_XALIA", "1")
+      end
+    end
+    if @compat_config.has("fnad3d11")
+      @env_map.set("FNA3D_FORCE_DRIVER", "D3D11")
+    end
+    if @compat_config.has("nohardwarescheduling")
+      @env_map.set("VODKA_DISABLE_HARDWARE_SCHEDULING", "1")
+    end
+    crash_dir = @env_map.get("PROTON_CRASH_REPORT_DIR")
+    if crash_dir != nil
+      @env_map.set("VODKA_CRASH_REPORT_DIR", crash_dir)
+    end
+    if @compat_config.has("noxim")
+      @env_map.set("VODKA_DISABLE_XIM", "1")
+    end
+    shader_path = @env_map.get("STEAM_COMPAT_SHADER_PATH")
+    if shader_path != nil
+      @env_map.set("BITTERS_SHADER_CACHE_PATH", shader_path)
+    end
+    forward_bitters_fps_limit(@env_map)
+
+    topo = gpu.detect_system_topology()
+    if topo != nil
+      @gpu_topology = topo
+      @has_gpu_topology = true
+      @detected_gpu = topo.primary
+      @has_detected_gpu = true
+      plan = gpu.apply_env_defaults_for_topology(@env_map, topo)
+      @gpu_env_plan = plan
+      if plan.warn_legacy_gpu
+        log_msg("Legacy GPU detected (#{gpu.vendor_name(topo.primary.vendor)} 0x#{format_hex4(topo.primary.vendor_id)}:0x#{format_hex4(topo.primary.device_id)}); vendor Wayland/Vulkan fast-path defaults skipped.")
+      end
+    end
+
+    nv_dir = gpu_nv.find_nvidia_vodka_dll_dir_for_distro(@host_distro)
+    if nv_dir.len > 0
+      @nvidia_vodka_dll_dir = nv_dir
+      @env_map.set("NVIDIA_VODKA_DLL_DIR", nv_dir)
+    end
+
+    if nonzero(@env_map.get("PROTON_LOG") ?? "")
+      if self.setup_logging()
+        self.write_log("======================\n")
+        ver_raw = fs.read_file(proton.version_file)
+        if ver_raw != nil
+          nl = str.index_of(ver_raw, "\n")
+          first_line = str.trim(ver_raw)
+          if nl != nil
+            first_line = str.trim(ver_raw.slice(0, nl).to_string)
+          end
+          self.write_log("Pisco: #{first_line}\n")
+        end
+        id_val = @env_map.get("SteamGameId")
+        if id_val != nil
+          self.write_log("SteamGameId: #{id_val}\n")
+        end
+        ks = posix.uname_string()
+        if ks.len > 0
+          self.write_log("Kernel: #{ks}\n")
+        end
+        cpu_line = format_cpu_summary()
+        if cpu_line.len > 0
+          self.write_log(cpu_line)
+        end
+        lsi_tag = ""
+        if @solus_lsi_active
+          lsi_tag = ", lsi=active"
+        end
+        self.write_log("Distro: #{@host_distro.pretty_name()} (id=#{@host_distro.id()}, family=#{distro.family_name(@host_distro.family)}, #{@host_distro.layout_summary()}#{lsi_tag})\n")
+        icd_dirs = steamrt.discover_distro_vulkan_icd_dirs(@host_distro, Array[String].new())
+        if icd_dirs.len > 0
+          self.write_log("Vulkan ICD dirs: #{icd_dirs}\n")
+        end
+        if @has_detected_gpu
+          g = @detected_gpu
+          bar_mib = g.vram_bar_bytes / (1024 * 1024)
+          rebar_status = "disabled"
+          if g.vram_bar_bytes == 0
+            rebar_status = "unknown"
+          elsif g.rebar_enabled
+            rebar_status = "enabled"
+          end
+          self.write_log("GPU: #{gpu.vendor_name(g.vendor)} (#{gpu.tier_name(g.tier)}, pci 0x#{format_hex4(g.vendor_id)}:0x#{format_hex4(g.device_id)}, driver=#{gpu.driver_name(g.kernel_driver)}, bar=#{bar_mib} MiB, rebar=#{rebar_status})\n")
+          if @has_gpu_topology and @gpu_topology.is_hybrid
+            self.write_log("GPU Hybrid: mode=#{gpu.hybrid_mode_name(@gpu_topology.hybrid_mode)}\n")
+          end
+          plan_opt = @gpu_env_plan
+          if plan_opt != nil
+            if plan_opt.warn_rebar_disabled
+              self.write_log("NOTE: Resizable BAR (ReBAR / Above 4G Decoding) appears disabled in BIOS (BAR < 512 MiB); enabling ReBAR is strongly recommended for Intel Arc, AMD RDNA2+, and NVIDIA RTX 3000+ GPUs.\n")
+            end
+            if plan_opt.warn_amd_legacy_radeon_driver
+              self.write_log("NOTE: AMD GPU is bound to legacy 'radeon' kernel driver instead of 'amdgpu'; Vulkan (RADV) requires the 'amdgpu' driver.\n")
+            end
+            if plan_opt.warn_intel_missing_xe_driver
+              self.write_log("NOTE: Intel Xe2/Xe3/Battlemage GPU is not bound to the 'xe' kernel driver; using 'xe' is recommended for full Vulkan/ANV support.\n")
+            end
+            if plan_opt.warn_legacy_gpu
+              self.write_log("NOTE: Legacy GPU detected; vendor Wayland/Vulkan fast-path defaults were skipped.\n")
+            end
+          end
+        end
+        rl_max = posix.get_rlimit_nofile_max()
+        if rl_max != nil and rl_max < 524288
+          self.write_log("WARNING: Low file descriptor limit: #{rl_max}\n")
+        end
+        mc_raw = posix.read_proc_text("/proc/sys/vm/max_map_count")
+        if mc_raw != nil
+          mc_val = str.parse_u64(str.trim(mc_raw))
+          if mc_val != nil and mc_val < 1048576
+            self.write_log("WARNING: Low /proc/sys/vm/max_map_count: #{mc_val}\n")
+          end
+        end
+        if should_log_house_special(@env_map)
+          self.write_log("House Special: Pisco Sour — shaken cold, zero Python, H + Zig.\n")
+        end
+        self.write_log("======================\n")
+      else
+        @env_map.set("VODKADEBUG", "-all")
+      end
+    end
+
+    cmd_str = @env_map.get("PROTON_REMOTE_DEBUG_CMD") ?? ""
+    if cmd_str.len > 0
+      @remote_debug_cmd = shlex_split(cmd_str)
+    end
+
+    if update_prefix_files
+      if !compat.setup_prefix(proton, self)
+        return false
+      end
+    end
+    compat.sync_appcache(self)
+
+    apply_graphics_dll_overrides(@dll_overrides, @compat_config, @env_map.get("VODKADLLOVERRIDES") ?? "")
+    apply_speech_dll_overrides(@dll_overrides, @env_map.get("VODKADLLOVERRIDES") ?? "")
+    if @compat_config.has("nativevulkanloader")
+      @dll_overrides.set("vulkan-1", "n")
+    end
+    if @compat_config.has("forcenvapi")
+      @env_map.set("VODKA_HIDE_AMD_GPU", "1")
+    end
+
+    appid = @orig_env.get("STEAM_COMPAT_APP_ID") ?? ""
+    if appid.len == 0
+      appid = @orig_env.get("SteamAppId") ?? ""
+    end
+    if appid.len > 0
+      @env_map.set("PISCO_APPID", appid)
+      gamefixes.apply_env_defaults(appid, @env_map)
+      gamefixes.run_before_launch_hooks(appid)
+    end
+
+    steam_appid = @orig_env.get("SteamAppId") ?? ""
+    if steam_appid.len > 0
+      if !str.contains(@env_map.get("VODKADLLOVERRIDES") ?? "", "atiadlxx") and steam_appid == "2767030"
+        @dll_overrides.set("atiadlxx", "b")
+      end
+      if !@env_map.has("PROTON_LIMIT_ADDRESS_SPACE") and quirks.contains(quirks.limit_addr_space_appids(), steam_appid)
+        @env_map.set("PROTON_LIMIT_ADDRESS_SPACE", "1")
+      end
+    end
+
+    keys = @dll_overrides.all_keys()
+    fsutil.sort_strings(keys)
+    ov_parts = Array[String].new()
+    ki: Usize = 0
+    while ki < keys.len
+      k = keys[ki]
+      v = @dll_overrides.get(k) ?? ""
+      ov_parts.push("#{k}=#{v}")
+      ki += 1
+    end
+    append_env(@env_map, "VODKADLLOVERRIDES", str.join(ov_parts, ";"), ";")
+    true
+  end
+
+  def run_proc(argv: Array[String], local_env: StrMap?) -> I32
+    if argv.len == 0
+      return 127
+    end
+    use_env = @env_map
+    if local_env != nil
+      use_env = local_env
+    end
+    prog = posix.resolve_in_path(use_env, argv[0])
+    if prog.len == 0
+      prog = argv[0]
+    end
+    env_arr = posix.env_map_to_array(use_env)
+    out_fd: I32 = -1
+    err_fd: I32 = -1
+    if @log_fd >= 0
+      out_fd = @log_fd
+      err_fd = @log_fd
+    end
+    pid = posix.spawn_full(prog, argv, env_arr, "", false, out_fd, err_fd)
+    if pid <= 0
+      return 127
+    end
+    posix.waitpid_blocking(pid) ?? 127
+  end
+
+  def run_proc_capture_stdout(argv: Array[String]) -> String
+    if argv.len == 0
+      return ""
+    end
+    prog = posix.resolve_in_path(@env_map, argv[0])
+    if prog.len == 0
+      prog = argv[0]
+    end
+    env_arr = posix.env_map_to_array(@env_map)
+    err_fd: I32 = -1
+    if @log_fd >= 0
+      err_fd = @log_fd
+    end
+    cap = posix.run_capture_stdout(prog, argv, env_arr, "", err_fd)
+    if cap == nil
+      return ""
+    end
+    cap.output
+  end
+
+  def run(proton: Pisco, game_args: Array[String]) -> I32
+    cmd_args = Array[String].new()
+    launcher_bin = posix.resolve_in_path(@env_map, "steam-runtime-launcher-interface-0")
+    if launcher_bin.len > 0
+      cmd_args.push(launcher_bin)
+      cmd_args.push("proton")
+    end
+
+    remote_pid: I32 = -1
+    if @remote_debug_cmd.len > 0
+      r_args = Array[String].new()
+      r_args.push(proton.vodka_bin)
+      first = @remote_debug_cmd[0]
+      if !str.starts_with(first, "/")
+        first = proton.base_dir + first
+      end
+      r_args.push(first)
+      ri: Usize = 1
+      while ri < @remote_debug_cmd.len
+        r_args.push(@remote_debug_cmd[ri])
+        ri += 1
+      end
+      env_arr = posix.env_map_to_array(@env_map)
+      out_fd: I32 = -1
+      err_fd: I32 = -1
+      if @log_fd >= 0
+        out_fd = @log_fd
+        err_fd = @log_fd
+      end
+      remote_pid = posix.spawn_full(proton.vodka_bin, r_args, env_arr, "", false, out_fd, err_fd)
+    end
+
+    sgi = @orig_env.get("SteamGameId") ?? ""
+    preloader_cand = proton.lib_dir + "vodka/x86_64-unix/vodka-preloader"
+    vodka_unix_cand = proton.lib_dir + "vodka/x86_64-unix/vodka-loader"
+    use_vodka_direct = fsutil.file_exists(proton.vodka_bin, true)
+    dist_steam_cand = proton.lib_dir + "vodka/" + proton.host_pe_arch + "/steam.exe"
+    has_steam_helper = fsutil.file_exists(dist_steam_cand, true)
+
+    if quirks.contains(quirks.cod_steam_exe_game_ids(), sgi)
+      cmd_args.push(proton.vodka_bin)
+      cmd_args.push("c:\\Program Files (x86)\\Steam\\steam.exe")
+    elsif !use_vodka_direct and proton.host_pe_arch == "x86_64-windows" and fsutil.file_exists(preloader_cand, true) and fsutil.file_exists(vodka_unix_cand, true)
+      @env_map.set("VODKALOADERNOEXEC", "1")
+      cmd_args.push(preloader_cand)
+      cmd_args.push(vodka_unix_cand)
+      if has_steam_helper
+        cmd_args.push("c:\\windows\\system32\\steam.exe")
+      end
+    else
+      cmd_args.push(proton.vodka_bin)
+      if has_steam_helper
+        cmd_args.push("c:\\windows\\system32\\steam.exe")
+      end
+    end
+
+    gi: Usize = 0
+    while gi < game_args.len
+      cmd_args.push(game_args[gi])
+      gi += 1
+    end
+    ci: Usize = 0
+    while ci < @cmdline_append.len
+      cmd_args.push(@cmdline_append[ci])
+      ci += 1
+    end
+
+    rc = self.run_proc(cmd_args, nil)
+
+    if remote_pid > 0
+      _ = posix.kill_pid(remote_pid, posix.sigkill)
+      _ = posix.waitpid_blocking(remote_pid)
+    end
+    rc
+  end
+end
+
+def resolve_base_dir(argv0: String) -> String
+  if str.contains(argv0, "/")
+    return path.dirname(argv0)
+  end
+  exe = process.exe_path()
+  if exe.len > 0
+    return path.dirname(exe)
+  end
+  "."
+end
+
+def is_house_special_verb(arg: String) -> Bool
+  arg == "sour" or arg == "--sour" or arg == "pisco-sour"
+end
+
+def should_log_house_special(env_map: StrMap) -> Bool
+  nonzero(env_map.get("PISCO_BARTENDER") ?? "") or nonzero(env_map.get("PISCO_SOUR") ?? "")
+end
+
+def pisco_sour_card() -> String
+  s = "\n"
+  s = s + "         .~~~~~~~~~~~~~~~.\n"
+  s = s + "        (   *    .    *   )\n"
+  s = s + "         \\  ~ ~ ~ ~ ~ ~  /\n"
+  s = s + "          \\             /\n"
+  s = s + "           '-.       .-'\n"
+  s = s + "              '._._.'\n"
+  s = s + "                 |\n"
+  s = s + "                 |\n"
+  s = s + "             .---+---.\n"
+  s = s + "            '---------'\n\n"
+  s = s + "  Pisco Sour — House Special\n"
+  s = s + "  --------------------------\n"
+  s = s + "  3 oz    Pisco\n"
+  s = s + "  1 oz    Fresh lime juice\n"
+  s = s + "  3/4 oz  Simple syrup\n"
+  s = s + "  1       Egg white\n"
+  s = s + "  3 dash  Bitters on the foam\n\n"
+  s = s + "  Dry shake, wet shake over ice, double strain into a chilled coupe.\n"
+  s + "  Served chilled on Linux. Zero Python, H + Zig.\n\n"
+end
+
+def pisco_usage() -> String
+  s = "Usage: pisco <verb> [args...]\n\n"
+  s = s + "Steam Play compatibility tool launcher.\n\n"
+  s = s + "Verbs:\n"
+  s = s + "  run <exe> [args...]                 Prepare prefix and run Windows executable\n"
+  s = s + "  waitforexitandrun <exe> [args...]   Wait for vodkaserver then run executable\n"
+  s = s + "  runinprefix <cmd> [args...]         Run command inside existing prefix\n"
+  s = s + "  destroyprefix                       Remove tracked prefix files\n"
+  s = s + "  getcompatpath <unix-path>           Translate host path to Windows path\n"
+  s = s + "  getnativepath <win-path>            Translate Windows path to host path\n"
+  s + "  sour                                Print the House Special card\n"
+end
+
+def slice_args(args: Array[String], start_idx: Usize) -> Array[String]
+  out = Array[String].new()
+  i = start_idx
+  while i < args.len
+    out.push(args[i])
+    i += 1
+  end
+  out
+end
+
+def run_main(args: Array[String]) -> I32
+  if args.len >= 2
+    if is_house_special_verb(args[1])
+      process.print(pisco_sour_card())
+      return 0
+    end
+    if args[1] == "--help" or args[1] == "-h" or args[1] == "help"
+      process.print(pisco_usage())
+      return 0
+    end
+  end
+
+  orig_env = posix.read_os_env()
+  compat_data_path = orig_env.get("STEAM_COMPAT_DATA_PATH") ?? ""
+  if compat_data_path.len == 0
+    log_msg("No compat data path?")
+    return 1
+  end
+  if args.len < 2
+    log_msg("Need a verb.")
+    return 1
+  end
+
+  base_dir = resolve_base_dir(args[0])
+  proton = Pisco.new(base_dir, orig_env)
+  proton.cleanup_legacy_dist()
+  proton.do_steampipe_fixups()
+
+  compat = CompatData.new(compat_data_path)
+  session = Session.new(orig_env)
+  defer session.close_log()
+  session.init_vodka(proton, compat)
+
+  if proton.missing_default_prefix()
+    proton.make_default_prefix(session)
+  end
+
+  verb = args[1]
+  is_path_query = (verb == "getcompatpath" or verb == "getnativepath")
+  if is_path_query
+    compat.migrate_user_paths()
+  end
+  if !session.init_session(proton, compat, verb != "runinprefix" and !is_path_query)
+    log_msg("Session initialization error")
+    return 1
+  end
+
+  if verb == "run"
+    compat.setup_game_and_steam_drives(session)
+    return session.run(proton, slice_args(args, 2))
+  elsif verb == "waitforexitandrun"
+    _ = session.run_proc([proton.vodka_server_bin, "-w"], nil)
+    return session.run(proton, slice_args(args, 2))
+  elsif verb == "runinprefix"
+    cmd = Array[String].new()
+    cmd.push(proton.vodka_bin)
+    rest = slice_args(args, 2)
+    i: Usize = 0
+    while i < rest.len
+      cmd.push(rest[i])
+      i += 1
+    end
+    return session.run_proc(cmd, nil)
+  elsif verb == "destroyprefix"
+    compat.remove_tracked_files()
+    return 0
+  elsif verb == "getcompatpath"
+    if args.len < 3
+      return 1
+    end
+    out = ""
+    if fsutil.file_exists(proton.vodka_path_bin, true)
+      out = session.run_proc_capture_stdout([proton.vodka_path_bin, "-w", args[2]])
+    else
+      out = session.run_proc_capture_stdout([proton.vodka_bin, "vodkapath", "-w", args[2]])
+    end
+    process.print(out)
+    return 0
+  elsif verb == "getnativepath"
+    if args.len < 3
+      return 1
+    end
+    out = ""
+    if fsutil.file_exists(proton.vodka_path_bin, true)
+      out = session.run_proc_capture_stdout([proton.vodka_path_bin, args[2]])
+    else
+      out = session.run_proc_capture_stdout([proton.vodka_bin, "vodkapath", args[2]])
+    end
+    process.print(out)
+    return 0
+  end
+
+  log_msg("Need a verb.")
+  1
+end

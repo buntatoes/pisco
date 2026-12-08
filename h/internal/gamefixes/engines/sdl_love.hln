@@ -1,0 +1,10 @@
+# SPDX-License-Identifier: Apache-2.0
+# Copyright (c) 2026 buntatoes
+#
+# Tier 2 Engine Module: SDL2 / LOVE2D.
+
+import "internal/gamefixes/types" as t
+
+def profile() -> EngineProfile
+  t.make_engine_profile(EngineKind.sdl_love, "sdl_love", "SDL2 / LOVE2D")
+end

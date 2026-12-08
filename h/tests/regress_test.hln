@@ -1,0 +1,304 @@
+# SPDX-License-Identifier: Apache-2.0
+# Copyright (c) 2026 buntatoes
+
+import "std/result"
+import "std/test" as t
+import "std/fs" as fs
+import "std/map" as map
+import "std/path" as path
+import "internal/posix" as posix
+import "cmd/pisco_regress/regress_lib" as reg
+
+def known_game(slug: String) -> GameSpec
+  gs = reg.default_known_games()
+  i: Usize = 0
+  while i < gs.len
+    if gs[i].slug == slug
+      return gs[i]
+    end
+    i += 1
+  end
+  GameSpec.new("", "", "", "", "", 0, 0.0, "")
+end
+
+def probe_line(frame: I64, luma: I64, nonblack: I64, buckets: I64) -> String
+  "bitters-frame-probe ##{frame}: 1920x1080 fmt=28 mean_luma=#{luma} nonblack_pct=#{nonblack} bright_pct=80 buckets=#{buckets} frame_draws=10 pass_begins=1 pass_reuses=1"
+end
+
+def present_line(n: I64) -> String
+  "bitters-present-gpu ##{n}: 1920x1080->1920x1080 draws=10 gpu=10 flushes=1"
+end
+
+def test_parse_steam_libraries_and_discover_pe() -> Void
+  tmp_opt = posix.make_temp_dir("pisco-regress-test-")
+  t.assert(tmp_opt != nil, "create temp dir")
+  if tmp_opt == nil
+    return
+  end
+  tmp = tmp_opt
+  defer fs.remove_all(tmp)
+
+  steam_client = path.join(tmp, "Steam")
+  ext_lib = path.join(tmp, "SSDLibrary")
+  _ = fs.mkdir_all(path.join(steam_client, "steamapps"))
+  _ = fs.mkdir_all(path.join(ext_lib, "steamapps/common/TestGame"))
+
+  vdf = "\"libraryfolders\"\n{\n\t\"0\" { \"path\" \"#{steam_client}\" }\n\t\"1\" { \"path\" \"#{ext_lib}\" }\n}"
+  _ = fs.write_file(path.join(steam_client, "steamapps/libraryfolders.vdf"), vdf)
+
+  acf = "\"AppState\" { \"appid\" \"999999\" \"name\" \"Test PE Game\" \"installdir\" \"TestGame\" }"
+  _ = fs.write_file(path.join(ext_lib, "steamapps/appmanifest_999999.acf"), acf)
+
+  pe_buf = StaticArray[U8, 4].zero()
+  pe_buf[0] = 'M'
+  pe_buf[1] = 'Z'
+  pe_buf[2] = 0x90
+  pe_buf[3] = 0x00
+  _ = fs.write_bytes(path.join(ext_lib, "steamapps/common/TestGame/TestGame.exe"), pe_buf.as_slice)
+
+  libs = reg.parse_steam_libraries(steam_client, Array[String].new())
+  t.assert_eq_i64(libs.len.to_i64, 2, "expected 2 libs")
+
+  resolved = reg.resolve_installed_games(libs)
+  found = false
+  i: Usize = 0
+  while i < resolved.games.len
+    g = resolved.games[i]
+    if g.appid == "999999" and g.abs_exe.len > 0
+      found = true
+      break
+    end
+    i += 1
+  end
+  t.assert(found, "auto-discovered PE game 999999")
+end
+
+def test_parse_frame_probe_and_gate() -> Void
+  good_line = "bitters-frame-probe #600: 1920x1080 fmt=28 mean_luma=94 nonblack_pct=99 bright_pct=86 buckets=65 frame_draws=79 pass_begins=3818 pass_reuses=7184"
+  s = reg.parse_frame_probe(good_line)
+  t.assert(s != nil, "parse good frame probe")
+  if s != nil
+    t.assert_eq_i64(s.frame, 600, "frame 600")
+    t.assert_eq_i64(s.mean_luma, 94, "mean_luma 94")
+    t.assert_eq_i64(s.non_black_pct, 99, "nonblack 99")
+    t.assert_eq_i64(s.buckets, 65, "buckets 65")
+    t.assert_eq_i64(s.frame_draws, 79, "draws 79")
+
+    gate = GameSpec.new("g", "g", "1", "", "core", 10, 1.0, "")
+    gate.min_mean_luma = 30
+    gate.min_non_black_pct = 50
+    gate.min_color_buckets = 20
+    t.assert(reg.probe_meets_gate(s, gate), "healthy frame satisfies pixel gate")
+
+    dark_line = "bitters-frame-probe #600: 1920x1080 fmt=24 mean_luma=2 nonblack_pct=5 bright_pct=0 buckets=3 frame_draws=44 pass_begins=100 pass_reuses=10"
+    dark = reg.parse_frame_probe(dark_line)
+    t.assert(dark != nil, "dark frame parses")
+    if dark != nil
+      t.assert(!reg.probe_meets_gate(dark, gate), "dark frame fails pixel gate")
+    end
+  end
+end
+
+def test_canary_tiers() -> Void
+  gs = reg.default_known_games()
+  i: Usize = 0
+  while i < gs.len
+    g = gs[i]
+    if g.slug == "9kings" or g.slug == "balatro"
+      t.assert_eq_str(g.tier, "core", "core tier")
+    elsif g.slug == "drg" or g.slug == "phasmophobia"
+      t.assert_eq_str(g.tier, "bringup", "bringup tier")
+    else
+      t.assert_eq_str(g.tier, "catalog", "catalog tier")
+    end
+    i += 1
+  end
+end
+
+def test_balatro_requires_gl_lines() -> Void
+  g = known_game("balatro")
+  t.assert_eq_i64(g.required_patterns.len.to_i64, 2, "balatro 2 required patterns")
+  t.assert(!reg.evaluate_lines(g, ["vodka-pe: loaded Balatro.exe"]).passed, "vodka-pe alone fails")
+
+  ctx = "vodka-gl: createWglContext OK hglrc=0x10 hdc=0x20 win=0x30 fb=0x0"
+  t.assert(!reg.evaluate_lines(g, [ctx]).passed, "ctx alone fails")
+
+  small = "vodka-gl: SwapBuffers #1 hdc=0x20 win=0x30 (320x240)"
+  t.assert(!reg.evaluate_lines(g, [ctx, small]).passed, "undersized swap fails")
+
+  sized = "vodka-gl: SwapBuffers #1 hdc=0x20 win=0x30 (1280x720)"
+  t.assert(reg.evaluate_lines(g, ["vodka-pe: loaded", ctx, sized]).passed, "sized GL lines pass")
+
+  fallback = "vodka-gl: SwapBuffers(fallback) #1 win=0x30"
+  t.assert(!reg.evaluate_lines(g, [ctx, fallback]).passed, "unsized fallback swap fails")
+end
+
+def test_nine_kings_probe_and_present_gate() -> Void
+  g = known_game("9kings")
+  healthy = GameSpec.new("h", "h", "1", "", "core", 10, 1.0, "")
+  healthy.min_probe_frame = g.min_probe_frame
+  healthy.min_mean_luma = g.min_mean_luma
+  healthy.min_non_black_pct = g.min_non_black_pct
+  healthy.min_color_buckets = g.min_color_buckets
+
+  f1 = reg.parse_frame_probe(probe_line(1, 94, 99, 65))
+  t.assert(f1 != nil, "frame 1 parses")
+  if f1 != nil
+    t.assert(!reg.probe_meets_gate(f1, healthy), "frame 1 below min_probe_frame")
+  end
+
+  f2 = reg.parse_frame_probe(probe_line(2, 94, 99, 65))
+  t.assert(f2 != nil, "frame 2 parses")
+  if f2 != nil
+    t.assert(reg.probe_meets_gate(f2, healthy), "frame 2 meets gate")
+  end
+
+  t.assert(!reg.evaluate_lines(g, [probe_line(1, 94, 99, 65), present_line(120)]).passed, "frame 1 probe fails")
+  t.assert(!reg.evaluate_lines(g, [probe_line(2, 94, 99, 65), present_line(3)]).passed, "present #3 fails")
+  t.assert(reg.evaluate_lines(g, [probe_line(2, 94, 99, 65), present_line(30)]).passed, "present #30 passes")
+  t.assert(reg.evaluate_lines(g, [probe_line(2, 94, 99, 65), present_line(120)]).passed, "present #120 passes")
+end
+
+def test_present_frame30_gate() -> Void
+  line3 = present_line(3)
+  line30 = present_line(30)
+  line300 = present_line(300)
+  t.assert(!reg.present_index_is(line3, 30), "present #3 != 30")
+  t.assert(reg.present_index_is(line30, 30), "present #30 == 30")
+  t.assert(!reg.present_index_is(line300, 30), "present #300 != 30")
+  n = reg.parse_present_index(line300)
+  t.assert(n != nil and n == 300, "present #300 parsed")
+  if n != nil
+    t.assert(reg.present_clears_minimum(n, 30), "300 clears 30")
+  end
+  t.assert(reg.present_clears_minimum(120, 30), "120 clears 30")
+  t.assert(!reg.present_clears_minimum(3, 30), "3 does not clear 30")
+end
+
+def test_missing_install() -> Void
+  core = known_game("9kings")
+  core.abs_exe = ""
+  r1 = reg.missing_install_result(core)
+  t.assert(r1 != nil and !r1.passed and !r1.skipped, "missing core canary fails")
+
+  bring = known_game("drg")
+  bring.abs_exe = ""
+  r2 = reg.missing_install_result(bring)
+  t.assert(r2 != nil and r2.passed and r2.skipped, "missing bringup skips")
+
+  cat = known_game("cuphead")
+  cat.abs_exe = ""
+  r3 = reg.missing_install_result(cat)
+  t.assert(r3 != nil and r3.passed and r3.skipped, "missing catalog skips")
+end
+
+def test_build_live_env_bitters_trace_policy() -> Void
+  empty = Array[String].new()
+  probed_slugs = ["9kings", "drg", "phasmophobia"]
+  i: Usize = 0
+  while i < probed_slugs.len
+    g = known_game(probed_slugs[i])
+    em = reg.build_live_env(empty, g, "/compat", "/steam", empty)
+    t.assert(!em.has("BITTERS_TRACE"), "probed title has no default BITTERS_TRACE")
+    t.assert_eq_str(em.get("BITTERS_REGRESS_PROBE") ?? "", "1", "probed title sets BITTERS_REGRESS_PROBE=1")
+    i += 1
+  end
+
+  bal = known_game("balatro")
+  bal_env = reg.build_live_env(empty, bal, "/compat", "/steam", empty)
+  t.assert(!bal_env.has("BITTERS_TRACE"), "balatro no BITTERS_TRACE")
+  t.assert(!bal_env.has("BITTERS_REGRESS_PROBE"), "balatro no BITTERS_REGRESS_PROBE")
+
+  cat_slugs = ["ds3", "cuphead", "nier_automata"]
+  j: Usize = 0
+  while j < cat_slugs.len
+    g = known_game(cat_slugs[j])
+    em = reg.build_live_env(empty, g, "/compat", "/steam", empty)
+    t.assert_eq_str(em.get("BITTERS_TRACE") ?? "", "1", "catalog sets BITTERS_TRACE=1")
+    j += 1
+  end
+
+  nk = known_game("9kings")
+  nk_ov = reg.build_live_env(empty, nk, "/compat", "/steam", ["BITTERS_TRACE=1"])
+  t.assert_eq_str(nk_ov.get("BITTERS_TRACE") ?? "", "1", "extraEnv BITTERS_TRACE=1 applies")
+
+  ds3 = known_game("ds3")
+  ds3_q = reg.build_live_env(["BITTERS_TRACE=0"], ds3, "/compat", "/steam", empty)
+  t.assert_eq_str(ds3_q.get("BITTERS_TRACE") ?? "", "0", "baseEnv BITTERS_TRACE=0 preserved")
+end
+
+def test_scan_profile_dir_d_and_h_languages() -> Void
+  tmp_opt = posix.make_temp_dir("pisco-scan-test-")
+  t.assert(tmp_opt != nil, "create temp dir")
+  if tmp_opt == nil
+    return
+  end
+  tmp = tmp_opt
+  defer fs.remove_all(tmp)
+
+  d_sample = "module tonic.games.g739630_phasmophobia;\nimport tonic.games.types;\nimmutable GameProfile profile = {\n    appid: \"739630\",\n    name: \"Phasmophobia\",\n    exe: \"Phasmophobia.exe\",\n    engine: EngineKind.unity,\n    status: GameStatus.playable,\n};\n"
+  t.assert(fs.write_file(path.join(tmp, "g739630_phasmophobia.d"), d_sample), "write .d profile")
+  res_d = reg.scan_profile_dir(tmp, ".d")
+  match res_d
+  when .ok(got)
+    t.assert_eq_str(got.get("739630") ?? "", "unity", ".d profile scanned")
+  when .err(_)
+    t.fail("scan_profile_dir(.d) failed")
+  end
+
+  h_sample = "import \"tonic/games/types\"\nconst appid: String = \"2379780\"\nconst engine: EngineKind = EngineKind.sdl_love\n"
+  t.assert(fs.write_file(path.join(tmp, "g2379780_balatro.hln"), h_sample), "write .hln profile")
+  res_h = reg.scan_profile_dir(tmp, ".hln")
+  match res_h
+  when .ok(got_h)
+    t.assert_eq_str(got_h.get("2379780") ?? "", "sdl_love", ".hln profile scanned")
+  when .err(_)
+    t.fail("scan_profile_dir(.hln) failed")
+  end
+end
+
+def test_x11_display_guard_and_stale_lock_handling() -> Void
+  t.assert_eq_i64(reg.parse_x11_display_num(":0") ?? -1, 0, "parse :0")
+  t.assert_eq_i64(reg.parse_x11_display_num(":0.0") ?? -1, 0, "parse :0.0")
+  t.assert_eq_i64(reg.parse_x11_display_num(":12") ?? -1, 12, "parse :12")
+  t.assert(reg.parse_x11_display_num("") == nil, "empty display nil")
+  t.assert(reg.parse_x11_display_num("localhost:0") == nil, "remote display nil")
+
+  lock_s = reg.format_x11_lock_pid(posix.current_pid())
+  t.assert_eq_i64(lock_s.len.to_i64, 11, "x11 lock length is 11 bytes")
+  parsed_pid = reg.parse_x11_lock_pid(lock_s)
+  t.assert(parsed_pid != nil and parsed_pid == posix.current_pid(), "roundtrip lock pid")
+
+  tmp_opt = posix.make_temp_dir("pisco-x11-guard-test-")
+  t.assert(tmp_opt != nil, "create temp dir")
+  if tmp_opt == nil
+    return
+  end
+  tmp = tmp_opt
+  defer fs.remove_all(tmp)
+
+  x11_dir = path.join(tmp, "X11-unix")
+  _ = fs.mkdir_all(x11_dir)
+  # Simulate Hyprland X0_ without lock, X1 with stale dead-PID lock, X2 with live-PID lock
+  t.assert(fs.write_file(path.join(x11_dir, "X0_"), ""), "create X0_")
+  t.assert(fs.write_file(path.join(x11_dir, "X1"), ""), "create X1")
+  t.assert(fs.write_file(path.join(tmp, ".X1-lock"), reg.format_x11_lock_pid(99999999)), "create stale X1 lock")
+  t.assert(fs.write_file(path.join(x11_dir, "X2"), ""), "create X2")
+  t.assert(fs.write_file(path.join(tmp, ".X2-lock"), reg.format_x11_lock_pid(posix.current_pid())), "create live X2 lock")
+
+  guard = reg.guard_host_x11_displays(x11_dir, tmp, ":0", posix.current_pid())
+  t.assert(reg.display_is_guarded(guard.guarded_displays, ":0"), ":0 is guarded")
+  t.assert(reg.display_is_guarded(guard.guarded_displays, ":1"), ":1 is guarded")
+  t.assert(reg.display_is_guarded(guard.guarded_displays, ":2"), ":2 is guarded")
+  t.assert(!reg.display_is_guarded(guard.guarded_displays, ":3"), ":3 is free")
+
+  t.assert(fs.exists(path.join(tmp, ".X0-lock")), "created temp .X0-lock")
+  x1_body = posix.read_proc_text(path.join(tmp, ".X1-lock")) ?? ""
+  x1_pid = reg.parse_x11_lock_pid(x1_body)
+  t.assert(x1_pid != nil and x1_pid == posix.current_pid(), "replaced stale .X1-lock with live pid")
+
+  guard.release()
+  t.assert(!fs.exists(path.join(tmp, ".X0-lock")), "released temp .X0-lock")
+  t.assert(!fs.exists(path.join(tmp, ".X1-lock")), "released temp .X1-lock")
+  t.assert(fs.exists(path.join(tmp, ".X2-lock")), "preserved pre-existing live .X2-lock")
+end
