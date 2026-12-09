@@ -5,7 +5,7 @@
 <h1 align="center">Pisco</h1>
 
 <p align="center">
-  <strong>Early-alpha Linux / Steam Play compatibility tool built from scratch in H, Zig, and Assembly.</strong>
+  <strong>Early-alpha Linux /FreeBSD Steam Play compatibility tool built from scratch in H, Zig, and Assembly.</strong>
 </p>
 
 <p align="center">
