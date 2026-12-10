@@ -16,7 +16,7 @@
 </p>
 
 > [!NOTE]
-> **Developer's Note:** I am currently in college for Computer Science and learning programming, with an understanding of the core concepts behind low-level languages and other programming languages, as well as deep core systems, gaming drivers, and how games work. I personally designed this project and bounced ideas off of AI, which assisted in its development.
+> **Developer's Note:** This project is in heavy development, things may break constantly, also keep in mind this is a solo dev'd project until more contribution occurs. Also note; i personally designed this project and bounced ideas off of AI, which assisted in its development.
 
 > [!WARNING]
 > **Steam Play Only & Early Alpha (`Pisco_unstable`):** Targets Linux `x86_64` (`x86_64_v2` / `glibc 2.31`, Win64 & WoW64). Tested primarily on AMD RADV; NVIDIA and Intel paths are experimental. Running anti-cheat multiplayer games is strictly at your own risk.
