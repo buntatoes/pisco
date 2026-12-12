@@ -23,6 +23,6 @@ Compatibility status for games tested under **Pisco** (`Vodka` + `Bitters` + `To
 
 ## Test Environment & Reporting
 
-- **Reference System:** Linux `x86_64` (`glibc 2.31` / `x86_64_v2` builds), AMD Ryzen + Radeon RX 7900 XT (Mesa RADV). NVIDIA (GTX 1000–RTX 5000, proprietary & NVK) and Intel (Gen9.5–Arc/Xe3, Mesa ANV) are experimental.
+- **Reference System:** Currently aimed exclusively at FreeBSD `x86_64` (Linux targeting is paused for now). Tested primarily on AMD Ryzen + Radeon RX 7900 XT (Mesa RADV); NVIDIA (GTX 1000–RTX 5000, proprietary & NVK) and Intel (Gen9.5–Arc/Xe3, Mesa ANV) are experimental.
 - **Anti-Cheat:** Online anti-cheat games are unsupported on experimental builds.
 - **Report a Game:** [Open an issue](https://github.com/buntatoes/pisco/issues) with game title, AppID, hardware/OS/driver, Pisco version, reproduction steps, and scrubbed logs (`PISCO_LOG=1 %command%` or `BITTERS_TRACE=1`).
