@@ -13,6 +13,8 @@
   <img alt="Tooling: Zig" src="assets/badges/tooling-zig.svg" />
   <img alt="Platform: Steam Play" src="assets/badges/platform-steam-play.svg" />
   <img alt="Wayland: Native" src="assets/badges/wayland-native.svg" />
+  <img alt="OS: Linux" src="assets/badges/os-linux.svg" />
+  <img alt="OS: FreeBSD" src="assets/badges/os-freebsd.svg" />
 </p>
 
 > [!NOTE]
@@ -67,4 +69,4 @@ zig-out/bin/pisco-regress -skip-live
 
 - **Docs:** [Changelog](CHANGELOG.md) · [Releases](https://github.com/buntatoes/pisco/releases) · [Supported Games](docs/SUPPORTED_GAMES.md) · [Compatibility Architecture](docs/COMPATIBILITY_ARCHITECTURE.md) · [Inlined Subsystems](docs/INLINED_SUBSYSTEMS.md) · [Debugging (Linux)](docs/DEBUGGING-LINUX.md) · [Debugging (Windows)](docs/DEBUGGING-WINDOWS.md) · [Controllers](docs/CONTROLLERS.md) · [PRIME](docs/PRIME.md) · [Wiki](https://github.com/buntatoes/pisco/wiki)
 - **Licenses:** Original Pisco, Vodka, Bitters, Tonic, Coupe, Potato, and Tumbler code is `BSD-3-Clause` (`Copyright (c) 2026 buntatoes`; [LICENSE.BSD-3-Clause](LICENSE.BSD-3-Clause)). Upstream Proton-derived build scripts remain `BSD-3-Clause` ([LICENSE.proton](LICENSE.proton), [dist.LICENSE](dist.LICENSE)). External submodules retain their upstream licenses.
-- **Trademarks:** Pisco, Vodka, Bitters, Tonic, Coupe, Potato, Tumbler, and Scotch names/logos are `Copyright (c) 2026 buntatoes. All rights reserved.` Independent open-source project; not affiliated with Valve, Microsoft, Khronos, AMD, NVIDIA, Intel, or upstream projects.
+- **Trademarks:** Pisco, Vodka, Bitters, Tonic, Coupe, Potato, Tumbler, and Scotch names/logos are `Copyright (c) 2026 buntatoes. All rights reserved.` Linux® is the registered trademark of Linus Torvalds in the U.S. and other countries (Tux penguin originally created by Larry Ewing). FreeBSD® and the FreeBSD Logo are registered trademarks of The FreeBSD Foundation. Independent open-source project; not affiliated with or endorsed by Valve, Microsoft, Khronos, AMD, NVIDIA, Intel, The Linux Foundation, The FreeBSD Foundation, or upstream projects.
