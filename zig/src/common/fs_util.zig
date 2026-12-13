@@ -609,11 +609,11 @@ test "fnmatch glob patterns" {
 
 test "relativePathAlloc and normPathAlloc" {
     const allocator = std.testing.allocator;
-    const rel = try relativePathAlloc(allocator, "/a/b/lib/vodka/x86_64-windows/foo.dll", "/a/b/share/default_pfx/drive_c/windows/system32");
+    const rel = try relativePathAlloc(allocator, "/a/b/lib/shochu/x86_64-windows/foo.dll", "/a/b/share/default_pfx/drive_c/windows/system32");
     defer allocator.free(rel);
-    try std.testing.expectEqualStrings("../../../../../lib/vodka/x86_64-windows/foo.dll", rel);
+    try std.testing.expectEqualStrings("../../../../../lib/shochu/x86_64-windows/foo.dll", rel);
 
-    const norm = try normPathAlloc(allocator, "/a/b/share/default_pfx/drive_c/windows/system32/../../../../../lib/vodka/x86_64-windows/foo.dll");
+    const norm = try normPathAlloc(allocator, "/a/b/share/default_pfx/drive_c/windows/system32/../../../../../lib/shochu/x86_64-windows/foo.dll");
     defer allocator.free(norm);
-    try std.testing.expectEqualStrings("/a/b/lib/vodka/x86_64-windows/foo.dll", norm);
+    try std.testing.expectEqualStrings("/a/b/lib/shochu/x86_64-windows/foo.dll", norm);
 }

@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: BSD-3-Clause
 # Copyright (c) 2026 buntatoes
 #
-# Portable Executable (PE32/PE32+) header inspection and Vodka builtin DLL
+# Portable Executable (PE32/PE32+) header inspection and Shochu builtin DLL
 # classification helpers.
 
 import "std/result"
@@ -23,20 +23,20 @@ struct PeSrvInfo
   is_managed: Bool
 end
 
-def vodka_builtin_symlink_suffixes() -> Array[String]
+def shochu_builtin_symlink_suffixes() -> Array[String]
   [
-    "/lib/vodka/i386-unix",
-    "/lib/vodka/i386-windows",
-    "/lib/vodka/x86_64-unix",
-    "/lib/vodka/x86_64-windows",
-    "/lib/vodka/aarch64-unix",
-    "/lib/vodka/aarch64-windows",
-    "/lib/vodka",
-    "/lib/vodka/fakedlls",
-    "/lib64/vodka",
-    "/lib64/vodka/fakedlls",
-    "/lib64/vodka/x86_64-unix",
-    "/lib64/vodka/x86_64-windows"
+    "/lib/shochu/i386-unix",
+    "/lib/shochu/i386-windows",
+    "/lib/shochu/x86_64-unix",
+    "/lib/shochu/x86_64-windows",
+    "/lib/shochu/aarch64-unix",
+    "/lib/shochu/aarch64-windows",
+    "/lib/shochu",
+    "/lib/shochu/fakedlls",
+    "/lib64/shochu",
+    "/lib64/shochu/fakedlls",
+    "/lib64/shochu/x86_64-unix",
+    "/lib64/shochu/x86_64-windows"
   ]
 end
 
@@ -57,9 +57,9 @@ def foreign_builtin_symlink_suffixes() -> Array[String]
   ]
 end
 
-def dirname_ends_with_vodka_lib_dir(target: String) -> Bool
+def dirname_ends_with_shochu_lib_dir(target: String) -> Bool
   dir = str.replace_all(path.dirname(target), "\\", "/")
-  suffixes = vodka_builtin_symlink_suffixes()
+  suffixes = shochu_builtin_symlink_suffixes()
   i: Usize = 0
   while i < suffixes.len
     if str.ends_with(dir, suffixes[i])
@@ -83,12 +83,12 @@ def dirname_ends_with_foreign_lib_dir(target: String) -> Bool
   false
 end
 
-def is_vodka_builtin_dll(p: String) -> Bool
+def is_shochu_builtin_dll(p: String) -> Bool
   if fsutil.is_symlink(p)
     rl = fs.readlink(p)
     match rl
     when .ok(target)
-      if dirname_ends_with_vodka_lib_dir(target)
+      if dirname_ends_with_shochu_lib_dir(target)
         return true
       end
     when .err(_)
@@ -104,7 +104,7 @@ def is_vodka_builtin_dll(p: String) -> Bool
     return false
   end
   tag = buf.as_slice.slice(64, n.to_usize).to_string
-  str.starts_with(tag, "Vodka placeholder DLL") or str.starts_with(tag, "Vodka builtin DLL")
+  str.starts_with(tag, "Shochu placeholder DLL") or str.starts_with(tag, "Shochu builtin DLL")
 end
 
 def is_foreign_runtime_builtin_dll(p: String) -> Bool
@@ -132,7 +132,7 @@ def is_foreign_runtime_builtin_dll(p: String) -> Bool
 end
 
 def is_replaceable_builtin_dll(p: String) -> Bool
-  is_vodka_builtin_dll(p) or is_foreign_runtime_builtin_dll(p)
+  is_shochu_builtin_dll(p) or is_foreign_runtime_builtin_dll(p)
 end
 
 def parse_dll_bitness(b: Slice[U8]) -> U8

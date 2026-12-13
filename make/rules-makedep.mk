@@ -20,19 +20,19 @@ $(2)_arm64ec_DEPS := $$(call toupper,$$($(2)_DEPENDS)) $$(call toupper,$$($(2)_a
 $(2)_arm64ec_INCFLAGS = $$(foreach d,$$($(2)_arm64ec_DEPS),-I$$($$(d)_arm64ec_INCDIR))
 $(2)_arm64ec-windows_LIBFLAGS = $$(foreach d,$$($(2)_arm64ec_DEPS),-L$$($$(d)_arm64ec_LIBDIR)/$$(arm64ec-windows_LIBDIR))
 
-$$(OBJ)/.$(1)-$(3)-configure: $$(OBJ)/.vodka-build
+$$(OBJ)/.$(1)-$(3)-configure: $$(OBJ)/.shochu-build
 	@echo ":: configuring $(1)-$(3)..." >&2
 	touch $$($(2)_$(3)_OBJ)/config.status
 
-	sed -e '1 i\UNIX_LIBS = $$(DST_LIBDIR)/vodka/$(3)-unix/ntdll.so\n' \
+	sed -e '1 i\UNIX_LIBS = $$(DST_LIBDIR)/shochu/$(3)-unix/ntdll.so\n' \
 	    -e '/^all:$$$$/,$$$$c all:' \
 	    -e '/^SUBDIRS/,/[^\\]$$$$/c SUBDIRS = $$($(2)_SRC)' \
 	    -e '/^TOP_INSTALL_LIB/c TOP_INSTALL_LIB = dlls/src-$(1)' \
 	    \
-	    -e '/^srcdir/a objdir = $$(VODKA_ZIG_OUT)' \
+	    -e '/^srcdir/a objdir = $$(SHOCHU_ZIG_OUT)' \
 	    -e '/^prefix/c prefix = $$($(2)_$(3)_DST)' \
 	    -e '/^libdir/c libdir = $$($(2)_$(3)_LIBDIR)' \
-	    -e '/^toolsdir/c toolsdir = $$(VODKA_ZIG_OUT)/bin' \
+	    -e '/^toolsdir/c toolsdir = $$(SHOCHU_ZIG_OUT)/bin' \
 	    \
 	    -e '/^CFLAGS/c CFLAGS = $$($(2)_$(3)_INCFLAGS) $$($(2)_CFLAGS) $$($(3)_CFLAGS) $$(CFLAGS)' \
 	    -e '/^CPPFLAGS/c CPPFLAGS = $$($(2)_$(3)_INCFLAGS) $$($(2)_CFLAGS) $$($(3)_CFLAGS) $$(CFLAGS)' \
@@ -64,14 +64,14 @@ $$(OBJ)/.$(1)-$(3)-configure: $$(OBJ)/.vodka-build
 	    -e '/^arm64ec_LDFLAGS/c arm64ec_LDFLAGS = $$($(2)_arm64ec_LIBFLAGS) $$(arm64ec_LDFLAGS) $$(LDFLAGS)' \
 	    \
 	    -e '/^PE_ARCHS/s/aarch64//' \
-	    $$(VODKA_ORIGIN)/Makefile > $$($(2)_$(3)_OBJ)/Makefile
+	    $$(SHOCHU_ORIGIN)/Makefile > $$($(2)_$(3)_OBJ)/Makefile
 
 	if [ -n "$$($(2)_$(3)_PE_ARCHS)" ]; then \
 		sed -i -e '/^PE_ARCHS/c PE_ARCHS =  $$($(2)_$(3)_PE_ARCHS)' $$($(2)_$(3)_OBJ)/Makefile; \
 	fi
 
 	cd "$$($(2)_$(3)_OBJ)" && env $$($(2)_$(3)_ENV) \
-	$$(VODKA_ZIG_OUT)/bin/vodka-makedep
+	$$(SHOCHU_ZIG_OUT)/bin/shochu-makedep
 
 	touch $$@
 
@@ -82,8 +82,8 @@ $$(OBJ)/.$(1)-$(3)-build:
 	cd "$$($(2)_$(3)_OBJ)" && env $$($(2)_$(3)_ENV) \
 	$$(MAKE) install
 	if [ "$(3)" == "aarch64" ]; then \
-		mkdir -p $$($(2)_$(3)_DST)/lib/vodka/aarch64-windows/ && \
-		mv $$($(2)_$(3)_DST)/lib/vodka/arm64ec-windows/* $$($(2)_$(3)_DST)/lib/vodka/aarch64-windows/; \
+		mkdir -p $$($(2)_$(3)_DST)/lib/shochu/aarch64-windows/ && \
+		mv $$($(2)_$(3)_DST)/lib/shochu/arm64ec-windows/* $$($(2)_$(3)_DST)/lib/shochu/aarch64-windows/; \
 	fi
 	touch $$@
 endif

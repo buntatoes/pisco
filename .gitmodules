@@ -1,6 +1,6 @@
-[submodule "Vodka"]
-	path = Vodka
-	url = https://github.com/buntatoes/vodka.git
+[submodule "Shochu"]
+	path = Shochu
+	url = https://github.com/buntatoes/shochu.git
 	branch = unstable
 [submodule "fonts/liberation-fonts"]
 	path = fonts/liberation-fonts

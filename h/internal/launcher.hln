@@ -86,10 +86,10 @@ def append_env(env_map: StrMap, key: String, val: String, sep: String) -> Void
   end
 end
 
-def build_vodka_dll_path(lib_dir: String, enable_bitters: Bool, existing: String) -> String
-  base = "#{lib_dir}vodka/tonic:#{lib_dir}vodka"
+def build_shochu_dll_path(lib_dir: String, enable_bitters: Bool, existing: String) -> String
+  base = "#{lib_dir}shochu/tonic:#{lib_dir}shochu"
   if enable_bitters
-    base = "#{lib_dir}vodka/bitters:#{lib_dir}vodka/tonic:#{lib_dir}vodka"
+    base = "#{lib_dir}shochu/bitters:#{lib_dir}shochu/tonic:#{lib_dir}shochu"
   end
   if existing.len > 0
     return "#{base}:#{existing}"
@@ -104,8 +104,8 @@ def apply_speech_dll_overrides(dll_overrides: StrMap, existing_vdo: String) -> V
 end
 
 def apply_graphics_dll_overrides(dll_overrides: StrMap, compat_config: StrMap, existing_vdo: String) -> Void
-  use_vodka_gfx = compat_config.has("vodkagfx")
-  if !use_vodka_gfx
+  use_shochu_gfx = compat_config.has("shochugfx")
+  if !use_shochu_gfx
     use_bitters_dxgi = !str.contains(existing_vdo, "dxgi=b")
     use_bitters_d3d8 = !str.contains(existing_vdo, "d3d8=b")
     dll_overrides.set("d3d12", "n")
@@ -676,20 +676,20 @@ def format_cpu_summary() -> String
 end
 
 def default_system_reg() -> String
-  s = "VODKA REGISTRY Version 2\n\n"
+  s = "SHOCHU REGISTRY Version 2\n\n"
   s = s + "[Software\\\\Microsoft\\\\Cryptography] 1700000000\n"
   s = s + "\"MachineGuid\"=\"00000000-0000-4000-8000-000000000001\"\n\n"
   s = s + "[Software\\\\Microsoft\\\\Windows NT\\\\CurrentVersion] 1700000000\n"
   s = s + "\"CurrentBuild\"=\"19045\"\n"
   s = s + "\"CurrentVersion\"=\"10.0\"\n"
-  s = s + "\"ProductName\"=\"Vodka Compatibility Runtime\"\n"
+  s = s + "\"ProductName\"=\"Shochu Compatibility Runtime\"\n"
   s = s + "\"SystemRoot\"=\"C:\\\\windows\"\n\n"
-  s = s + "[Software\\\\Vodka] 1700000000\n"
-  s + "\"Runtime\"=\"Vodka-0.1\"\n"
+  s = s + "[Software\\\\Shochu] 1700000000\n"
+  s + "\"Runtime\"=\"Shochu-0.1\"\n"
 end
 
 def default_user_reg() -> String
-  s = "VODKA REGISTRY Version 2\n\n"
+  s = "SHOCHU REGISTRY Version 2\n\n"
   s = s + "[Environment] 1700000000\n"
   s = s + "\"PATH\"=\"C:\\\\windows\\\\system32;C:\\\\windows\"\n"
   s = s + "\"TEMP\"=\"C:\\\\users\\\\steamuser\\\\Temp\"\n"
@@ -733,16 +733,16 @@ class Pisco
   lib_dir: String
   fonts_dir: String
   media_dir: String
-  vodka_fonts_dir: String
-  vodka_inf: String
+  shochu_fonts_dir: String
+  shochu_inf: String
   version_file: String
   default_pfx_dir: String
   user_settings_py: String
   user_settings_json: String
-  vodka_bin: String
-  vodka_boot_bin: String
-  vodka_path_bin: String
-  vodka_server_bin: String
+  shochu_bin: String
+  shochu_boot_bin: String
+  shochu_path_bin: String
+  shochu_server_bin: String
   dist_lock: FileLock
   host_pe_arch: String
   wow64_pe_arch: String
@@ -760,16 +760,16 @@ class Pisco
     @lib_dir = base + "files/lib/"
     @fonts_dir = base + "files/share/fonts/"
     @media_dir = base + "files/share/media/"
-    @vodka_fonts_dir = base + "files/share/vodka/fonts/"
-    @vodka_inf = base + "files/share/vodka/vodka.inf"
+    @shochu_fonts_dir = base + "files/share/shochu/fonts/"
+    @shochu_inf = base + "files/share/shochu/shochu.inf"
     @version_file = base + "version"
     @default_pfx_dir = base + "files/share/default_pfx/"
     @user_settings_py = base + "user_settings.py"
     @user_settings_json = base + "user_settings.json"
-    @vodka_bin = base + "files/bin/vodka"
-    @vodka_boot_bin = base + "files/bin/vodkaboot"
-    @vodka_path_bin = base + "files/bin/vodkapath"
-    @vodka_server_bin = base + "files/bin/vodkaserver"
+    @shochu_bin = base + "files/bin/shochu"
+    @shochu_boot_bin = base + "files/bin/shochuboot"
+    @shochu_path_bin = base + "files/bin/shochupath"
+    @shochu_server_bin = base + "files/bin/shochuserver"
     @dist_lock = FileLock.new(base + "dist.lock")
     @host_pe_arch = "x86_64-windows"
     @wow64_pe_arch = "i386-windows"
@@ -780,10 +780,10 @@ class Pisco
       @host_pe_arch = "aarch64-windows"
       @default_pfx_dir = base + "files/share/default_pfx_arm64/"
       @bin_dir = arm64_bin
-      @vodka_bin = arm64_bin + "vodka"
-      @vodka_boot_bin = arm64_bin + "vodkaboot"
-      @vodka_path_bin = arm64_bin + "vodkapath"
-      @vodka_server_bin = arm64_bin + "vodkaserver"
+      @shochu_bin = arm64_bin + "shochu"
+      @shochu_boot_bin = arm64_bin + "shochuboot"
+      @shochu_path_bin = arm64_bin + "shochupath"
+      @shochu_server_bin = arm64_bin + "shochuserver"
     end
   end
 
@@ -845,14 +845,14 @@ class Pisco
       return
     end
     local_env = posix.clone_env_map(session.env_map)
-    local_env.set("VODKAPREFIX", @default_pfx_dir)
-    local_env.set("VODKADEBUG", "-all")
-    if fsutil.file_exists(@vodka_boot_bin, true)
-      _ = session.run_proc([@vodka_boot_bin], local_env)
+    local_env.set("SHOCHUPREFIX", @default_pfx_dir)
+    local_env.set("SHOCHUDEBUG", "-all")
+    if fsutil.file_exists(@shochu_boot_bin, true)
+      _ = session.run_proc([@shochu_boot_bin], local_env)
     else
-      _ = session.run_proc([@vodka_bin, "vodkaboot"], local_env)
+      _ = session.run_proc([@shochu_bin, "shochuboot"], local_env)
     end
-    _ = session.run_proc([@vodka_server_bin, "-w"], local_env)
+    _ = session.run_proc([@shochu_server_bin, "-w"], local_env)
   end
 end
 
@@ -987,8 +987,8 @@ class CompatData
 
     netfx = path.join(@prefix_dir, "drive_c/windows/Microsoft.NET/NETFXRepair.exe")
     mscoree = path.join(@prefix_dir, "drive_c/windows/system32/mscoree.dll")
-    if fsutil.file_exists(netfx, true) and pe.is_vodka_builtin_dll(mscoree)
-      log_msg("Broken .NET installation detected, switching to vodka-mono.")
+    if fsutil.file_exists(netfx, true) and pe.is_shochu_builtin_dll(mscoree)
+      log_msg("Broken .NET installation detected, switching to shochu-mono.")
       _ = fs.remove_all(path.join(@prefix_dir, "drive_c/windows/Microsoft.NET"))
     end
 
@@ -1037,7 +1037,7 @@ class CompatData
         "[Software\\\\Classes\\\\http\\\\shell\\\\open\\\\ddeexec",
         "[Software\\\\Classes\\\\https\\\\shell\\\\open\\\\ddeexec"
       ]
-      dde_wb = "@=\"\\\"C:\\\\windows\\\\system32\\\\vodkabrowser.exe\\\" -nohome\""
+      dde_wb = "@=\"\\\"C:\\\\windows\\\\system32\\\\shochubrowser.exe\\\" -nohome\""
       gpu_keys = [
         "[System\\\\ControlSet001\\\\Services\\\\SharedGpuResources]",
         "[System\\\\CurrentControlSet\\\\Services\\\\SharedGpuResources]"
@@ -1120,7 +1120,7 @@ class CompatData
     si: Usize = 0
     while si < stale_builtins.len
       p = @prefix_dir + stale_builtins[si]
-      if fsutil.file_exists(p, false) and pe.is_vodka_builtin_dll(p)
+      if fsutil.file_exists(p, false) and pe.is_shochu_builtin_dll(p)
         log_msg("Removing stale builtin #{p}")
         _ = fs.remove(p)
       end
@@ -1150,7 +1150,7 @@ class CompatData
       match rl
       when .ok(target_raw)
         target = target_raw
-        if pe.dirname_ends_with_vodka_lib_dir(target)
+        if pe.dirname_ends_with_shochu_lib_dir(target)
           if !str.starts_with(target, "/")
             target = fsutil.clean_path(path.join(path.dirname(src), target))
           else
@@ -1226,7 +1226,7 @@ class CompatData
     self.copy_pfx_walk(proton.default_pfx_dir, proton.default_pfx_dir, tracked)
     _ = fs.write_file(@tracked_files_file, tracked.to_string())
     ts_path = path.join(@prefix_dir, ".update-timestamp")
-    _ = fs.write_file(ts_path, fsutil.get_mtime_str(proton.vodka_inf))
+    _ = fs.write_file(ts_path, fsutil.get_mtime_str(proton.shochu_inf))
   end
 
   def update_builtin_libs_walk(
@@ -1264,7 +1264,7 @@ class CompatData
           i += 1
           next
         end
-        if !pe.is_vodka_builtin_dll(s)
+        if !pe.is_shochu_builtin_dll(s)
           i += 1
           next
         end
@@ -1325,7 +1325,7 @@ class CompatData
     winfonts = path.join(@prefix_dir, "drive_c/windows/Fonts")
     _ = fs.mkdir_all(winfonts)
     use_alt_arial = (sgi == "1313860" or sgi == "1506830")
-    fdirs = [proton.fonts_dir, proton.vodka_fonts_dir]
+    fdirs = [proton.fonts_dir, proton.shochu_fonts_dir]
     fi: Usize = 0
     while fi < fdirs.len
       fdir = fdirs[fi]
@@ -1354,7 +1354,7 @@ class CompatData
 
   def ensure_prefix_registry_hives() -> Void
     names = ["system.reg", "user.reg", "userdef.reg"]
-    bodies = [default_system_reg(), default_user_reg(), "VODKA REGISTRY Version 2\n"]
+    bodies = [default_system_reg(), default_user_reg(), "SHOCHU REGISTRY Version 2\n"]
     i: Usize = 0
     while i < names.len
       p = @prefix_dir + names[i]
@@ -1630,13 +1630,13 @@ class CompatData
     if steam_linux_path.len == 0
       steam_linux_path = session.orig_env.get("STEAM_COMPAT_CLIENT_INSTALL_PATH") ?? ""
     end
-    use_vodka_gfx = session.compat_config.has("vodkagfx")
-    vdo = session.env_map.get("VODKADLLOVERRIDES") ?? ""
-    use_bitters_dxgi = (!use_vodka_gfx and !str.contains(vdo, "dxgi=b"))
+    use_shochu_gfx = session.compat_config.has("shochugfx")
+    vdo = session.env_map.get("SHOCHUDLLOVERRIDES") ?? ""
+    use_bitters_dxgi = (!use_shochu_gfx and !str.contains(vdo, "dxgi=b"))
     disable_nvapi = session.compat_config.has("disablenvapi")
     force_nvapi = session.compat_config.has("forcenvapi")
     use_nvapi = (!disable_nvapi or force_nvapi)
-    use_bitters_d3d8 = (!use_vodka_gfx and !str.contains(vdo, "d3d8=b"))
+    use_bitters_d3d8 = (!use_shochu_gfx and !str.contains(vdo, "d3d8=b"))
     builtin_dll_copy = session.orig_env.get("PROTON_DLL_COPY") ?? ""
     if builtin_dll_copy.len == 0
       builtin_dll_copy = quirks.default_builtin_dll_copy
@@ -1652,7 +1652,7 @@ class CompatData
       fsutil.get_mtime_str(path.join(path.join(steam_linux_path, "legacycompat"), "Steam.dll")),
       proton.default_pfx_dir,
       fsutil.get_mtime_str(path.join(proton.default_pfx_dir, "system.reg")),
-      bool_py(use_vodka_gfx),
+      bool_py(use_shochu_gfx),
       bool_py(use_bitters_dxgi),
       builtin_dll_copy,
       bool_py(use_nvapi),
@@ -1722,16 +1722,16 @@ class CompatData
     end
 
     _ = fs.mkdir_all(path.join(@prefix_dir, "drive_c/vrclient/bin"))
-    vr32 = proton.arch_pe_dir("vodka", true) + "vrclient.dll"
+    vr32 = proton.arch_pe_dir("shochu", true) + "vrclient.dll"
     if fsutil.file_exists(vr32, true)
       try_copy(vr32, "drive_c/vrclient/bin", copy_opt, track_buf)
     end
-    vr64 = proton.arch_pe_dir("vodka", false) + "vrclient_x64.dll"
+    vr64 = proton.arch_pe_dir("shochu", false) + "vrclient_x64.dll"
     if fsutil.file_exists(vr64, true)
       try_copy(vr64, "drive_c/vrclient/bin", copy_opt, track_buf)
     end
     _ = fs.mkdir_all(path.join(@prefix_dir, "drive_c/openxr"))
-    oxr = proton.dist_dir + "share/openxr/vodkaopenxr64.json"
+    oxr = proton.dist_dir + "share/openxr/shochuopenxr64.json"
     if fsutil.file_exists(oxr, true)
       try_copy(oxr, "drive_c/openxr", copy_std, track_buf)
     end
@@ -1769,14 +1769,14 @@ class CompatData
     end
 
     bitters_list = Array[String].new()
-    vodka_gfx_list = Array[String].new()
-    if use_vodka_gfx
-      vodka_gfx_list.push("d3d12")
-      vodka_gfx_list.push("d3d11")
-      vodka_gfx_list.push("d3d10")
-      vodka_gfx_list.push("d3d10core")
-      vodka_gfx_list.push("d3d10_1")
-      vodka_gfx_list.push("d3d9")
+    shochu_gfx_list = Array[String].new()
+    if use_shochu_gfx
+      shochu_gfx_list.push("d3d12")
+      shochu_gfx_list.push("d3d11")
+      shochu_gfx_list.push("d3d10")
+      shochu_gfx_list.push("d3d10core")
+      shochu_gfx_list.push("d3d10_1")
+      shochu_gfx_list.push("d3d9")
     else
       bitters_list.push("d3d12")
       bitters_list.push("d3d12core")
@@ -1787,24 +1787,24 @@ class CompatData
     if use_bitters_dxgi
       bitters_list.push("dxgi")
     else
-      vodka_gfx_list.push("dxgi")
+      shochu_gfx_list.push("dxgi")
     end
     if use_bitters_d3d8
       bitters_list.push("d3d8")
     else
-      vodka_gfx_list.push("d3d8")
+      shochu_gfx_list.push("d3d8")
     end
 
     vgi: Usize = 0
-    while vgi < vodka_gfx_list.len
-      f = vodka_gfx_list[vgi]
-      src64 = proton.arch_pe_dir("vodka", false) + f + ".dll"
+    while vgi < shochu_gfx_list.len
+      f = shochu_gfx_list[vgi]
+      src64 = proton.arch_pe_dir("shochu", false) + f + ".dll"
       if !fsutil.file_exists(src64, true)
         src64 = proton.default_pfx_dir + "drive_c/windows/system32/" + f + ".dll"
       end
       try_copy(src64, "drive_c/windows/system32", copy_std, track_buf)
 
-      src32 = proton.arch_pe_dir("vodka", true) + f + ".dll"
+      src32 = proton.arch_pe_dir("shochu", true) + f + ".dll"
       if !fsutil.file_exists(src32, true)
         src32 = proton.default_pfx_dir + "drive_c/windows/syswow64/" + f + ".dll"
       end
@@ -1819,8 +1819,8 @@ class CompatData
       if f == "d3d12core"
         b_opts = copy_opt
       end
-      try_copy(proton.arch_pe_dir("vodka/bitters", false) + f + ".dll", "drive_c/windows/system32", b_opts, track_buf)
-      try_copy(proton.arch_pe_dir("vodka/bitters", true) + f + ".dll", "drive_c/windows/syswow64", b_opts, track_buf)
+      try_copy(proton.arch_pe_dir("shochu/bitters", false) + f + ".dll", "drive_c/windows/system32", b_opts, track_buf)
+      try_copy(proton.arch_pe_dir("shochu/bitters", true) + f + ".dll", "drive_c/windows/syswow64", b_opts, track_buf)
       bi += 1
     end
 
@@ -1828,8 +1828,8 @@ class CompatData
     ti: Usize = 0
     while ti < tdlls.len
       f = tdlls[ti]
-      try_copy(proton.arch_pe_dir("vodka/tonic", false) + f + ".dll", "drive_c/windows/system32", copy_opt, track_buf)
-      try_copy(proton.arch_pe_dir("vodka/tonic", true) + f + ".dll", "drive_c/windows/syswow64", copy_opt, track_buf)
+      try_copy(proton.arch_pe_dir("shochu/tonic", false) + f + ".dll", "drive_c/windows/system32", copy_opt, track_buf)
+      try_copy(proton.arch_pe_dir("shochu/tonic", true) + f + ".dll", "drive_c/windows/syswow64", copy_opt, track_buf)
       ti += 1
     end
 
@@ -1842,14 +1842,14 @@ class CompatData
       if !fsutil.file_exists(full64, false)
         track_buf.push_str(dst64 + "\n")
       end
-      create_symlink(full64, proton.arch_pe_dir("vodka/icu", false) + f + ".dll")
+      create_symlink(full64, proton.arch_pe_dir("shochu/icu", false) + f + ".dll")
 
       dst32 = "drive_c/windows/syswow64/" + f + ".dll"
       full32 = @prefix_dir + dst32
       if !fsutil.file_exists(full32, false)
         track_buf.push_str(dst32 + "\n")
       end
-      create_symlink(full32, proton.arch_pe_dir("vodka/icu", true) + f + ".dll")
+      create_symlink(full32, proton.arch_pe_dir("shochu/icu", true) + f + ".dll")
       ii += 1
     end
 
@@ -1859,14 +1859,14 @@ class CompatData
       fb64 = ""
       fb32 = ""
       if use_fallback
-        fb64 = proton.arch_pe_dir("vodka", false)
-        fb32 = proton.arch_pe_dir("vodka", true)
+        fb64 = proton.arch_pe_dir("shochu", false)
+        fb32 = proton.arch_pe_dir("shochu", true)
       end
       _ = apply_optional_nvapi_with_fallback(
         session.dll_overrides,
         @prefix_dir,
-        proton.arch_pe_dir("vodka/nvapi", false),
-        proton.arch_pe_dir("vodka/nvapi", true),
+        proton.arch_pe_dir("shochu/nvapi", false),
+        proton.arch_pe_dir("shochu/nvapi", true),
         fb64,
         fb32,
         track_buf
@@ -1887,11 +1887,11 @@ class CompatData
       end
     end
 
-    if session.nvidia_vodka_dll_dir.len > 0
+    if session.nvidia_shochu_dll_dir.len > 0
       nvngx_dlls = ["_nvngx.dll", "nvngx.dll"]
       nxi: Usize = 0
       while nxi < nvngx_dlls.len
-        try_copy(path.join(session.nvidia_vodka_dll_dir, nvngx_dlls[nxi]), "drive_c/windows/system32", copy_opt, track_buf)
+        try_copy(path.join(session.nvidia_shochu_dll_dir, nvngx_dlls[nxi]), "drive_c/windows/system32", copy_opt, track_buf)
         nxi += 1
       end
     end
@@ -1944,7 +1944,7 @@ class Session
   compat_config: StrMap
   cmdline_append: Array[String]
   log_fd: I32
-  nvidia_vodka_dll_dir: String
+  nvidia_shochu_dll_dir: String
   has_detected_gpu: Bool
   detected_gpu: Descriptor
   has_gpu_topology: Bool
@@ -1960,7 +1960,7 @@ class Session
     @compat_config = StrMap.new()
     @cmdline_append = Array[String].new()
     @log_fd = -1
-    @nvidia_vodka_dll_dir = ""
+    @nvidia_shochu_dll_dir = ""
     @has_detected_gpu = false
     @detected_gpu = gpu.classify_pci_ids(0, 0)
     @has_gpu_topology = false
@@ -1975,7 +1975,7 @@ class Session
     @dll_overrides.set("dotnetfx35setup.exe", "b")
     @dll_overrides.set("beclient.dll", "b,n")
     @dll_overrides.set("beclient_x64.dll", "b,n")
-    @dll_overrides.set("vodkabth.sys", "d")
+    @dll_overrides.set("shochubth.sys", "d")
 
     sgi = @orig_env.get("SteamGameId") ?? ""
     if sgi == "352130"
@@ -2087,31 +2087,31 @@ class Session
 
     topo_env = @env_map.get("PROTON_CPU_TOPOLOGY")
     if topo_env != nil
-      @env_map.set("VODKA_CPU_TOPOLOGY", topo_env)
+      @env_map.set("SHOCHU_CPU_TOPOLOGY", topo_env)
     else
       lim = quirks.lookup_cpu_limit(sgi)
       if lim != nil
-        @env_map.set("VODKA_CPU_TOPOLOGY", lim)
-      elsif !@env_map.has("VODKA_CPU_TOPOLOGY") and env.arch_name() == "aarch64"
+        @env_map.set("SHOCHU_CPU_TOPOLOGY", lim)
+      elsif !@env_map.has("SHOCHU_CPU_TOPOLOGY") and env.arch_name() == "aarch64"
         aff = posix.get_current_cpu_affinity()
         if aff.len > 0
-          @env_map.set("VODKA_CPU_TOPOLOGY", aff)
+          @env_map.set("SHOCHU_CPU_TOPOLOGY", aff)
         end
       end
     end
 
-    if !@env_map.has("VODKA_HIDE_AMD_GPU") and sgi == "1282690"
-      @env_map.set("VODKA_HIDE_AMD_GPU", "1")
+    if !@env_map.has("SHOCHU_HIDE_AMD_GPU") and sgi == "1282690"
+      @env_map.set("SHOCHU_HIDE_AMD_GPU", "1")
     end
-    if !@env_map.has("VODKA_HIDE_AMD_CPU") and (sgi == "17300" or sgi == "17340")
-      @env_map.set("VODKA_HIDE_AMD_CPU", "1")
+    if !@env_map.has("SHOCHU_HIDE_AMD_CPU") and (sgi == "17300" or sgi == "17340")
+      @env_map.set("SHOCHU_HIDE_AMD_CPU", "1")
     end
-    if !@env_map.has("VODKA_DISABLE_GAMESCOPE_MAX_SIZE_HACK") and (sgi == "3754990" or sgi == "3495730")
-      @env_map.set("VODKA_DISABLE_GAMESCOPE_MAX_SIZE_HACK", "1")
+    if !@env_map.has("SHOCHU_DISABLE_GAMESCOPE_MAX_SIZE_HACK") and (sgi == "3754990" or sgi == "3495730")
+      @env_map.set("SHOCHU_DISABLE_GAMESCOPE_MAX_SIZE_HACK", "1")
     end
   end
 
-  def init_vodka(proton: Pisco, compat: CompatData) -> Void
+  def init_shochu(proton: Pisco, compat: CompatData) -> Void
     lc = @env_map.get("HOST_LC_ALL") ?? ""
     if lc.len > 0
       @env_map.set("LC_ALL", lc)
@@ -2127,9 +2127,9 @@ class Session
         @env_map.set("PROTON_USE_WOW64", "1")
       end
     end
-    _ = @env_map.remove("VODKA_ARCH")
+    _ = @env_map.remove("SHOCHU_ARCH")
     if env.arch_name() == "x86_64" and (@env_map.get("PROTON_USE_WOW64") ?? "") == "1"
-      @env_map.set("VODKA_ARCH", "wow64")
+      @env_map.set("SHOCHU_ARCH", "wow64")
     end
     if !@orig_env.has("ORIG_" + ld_path_var)
       @env_map.set("ORIG_" + ld_path_var, @orig_env.get(ld_path_var) ?? "")
@@ -2153,15 +2153,15 @@ class Session
       end
     end
 
-    use_vodka_gfx = @compat_config.has("vodkagfx")
-    base_dll_path = build_vodka_dll_path(proton.lib_dir, !use_vodka_gfx, @orig_env.get("VODKADLLPATH") ?? "")
+    use_shochu_gfx = @compat_config.has("shochugfx")
+    base_dll_path = build_shochu_dll_path(proton.lib_dir, !use_shochu_gfx, @orig_env.get("SHOCHUDLLPATH") ?? "")
     host_rt_dir = steamrt.discover_host_runtime_dll_dir(@env_map, detected_steam)
-    @env_map.set("VODKADLLPATH", steamrt.append_fallback_dll_dir(base_dll_path, host_rt_dir))
-    @env_map.set("VODKALOADER", proton.vodka_bin)
-    @env_map.set("VODKASERVER", proton.vodka_server_bin)
+    @env_map.set("SHOCHUDLLPATH", steamrt.append_fallback_dll_dir(base_dll_path, host_rt_dir))
+    @env_map.set("SHOCHULOADER", proton.shochu_bin)
+    @env_map.set("SHOCHUSERVER", proton.shochu_server_bin)
 
     @env_map.set("GST_PLUGIN_SYSTEM_PATH_1_0", append_host_gstreamer_plugin_paths(@env_map, proton.bundled_gstreamer_plugin_path()))
-    @env_map.set("VODKA_GST_REGISTRY_DIR", compat.base_dir + "gstreamer-1.0/")
+    @env_map.set("SHOCHU_GST_REGISTRY_DIR", compat.base_dir + "gstreamer-1.0/")
 
     mpath = @orig_env.get("STEAM_COMPAT_MEDIA_PATH") ?? ""
     if mpath.len > 0
@@ -2230,7 +2230,7 @@ class Session
   end
 
   def init_session(proton: Pisco, compat: CompatData, update_prefix_files: Bool) -> Bool
-    @env_map.set("VODKAPREFIX", str.trim_right(compat.prefix_dir, "/"))
+    @env_map.set("SHOCHUPREFIX", str.trim_right(compat.prefix_dir, "/"))
 
     used_user_settings = StrMap.new()
     entries = settings.load_user_settings(proton.user_settings_py, proton.user_settings_json)
@@ -2273,39 +2273,39 @@ class Session
 
     plog = @env_map.get("PROTON_LOG") ?? ""
     if nonzero(plog)
-      if !@env_map.has("VODKADEBUG")
-        @env_map.set("VODKADEBUG", "+timestamp,+pid,+tid,+seh,+unwind,+threadname,+debugstr,+loaddll,+mscoree")
+      if !@env_map.has("SHOCHUDEBUG")
+        @env_map.set("SHOCHUDEBUG", "+timestamp,+pid,+tid,+seh,+unwind,+threadname,+debugstr,+loaddll,+mscoree")
       end
       if !@env_map.has("BITTERS_LOG_LEVEL")
         @env_map.set("BITTERS_LOG_LEVEL", "info")
       end
-      if !@env_map.has("VODKA_MONO_TRACE")
-        @env_map.set("VODKA_MONO_TRACE", "E:System.NotImplementedException")
+      if !@env_map.has("SHOCHU_MONO_TRACE")
+        @env_map.set("SHOCHU_MONO_TRACE", "E:System.NotImplementedException")
       end
       if plog != "1"
-        append_env(@env_map, "VODKADEBUG", plog, ",")
+        append_env(@env_map, "SHOCHUDEBUG", plog, ",")
       end
     end
-    if !@env_map.has("VODKADEBUG")
-      @env_map.set("VODKADEBUG", "-all")
+    if !@env_map.has("SHOCHUDEBUG")
+      @env_map.set("SHOCHUDEBUG", "-all")
     end
     if !@env_map.has("BITTERS_LOG_LEVEL")
       @env_map.set("BITTERS_LOG_LEVEL", "none")
     end
 
-    if @compat_config.has("vodkagfx11")
-      @compat_config.set("vodkagfx", "1")
+    if @compat_config.has("shochugfx11")
+      @compat_config.set("shochugfx", "1")
     end
-    if !self.check_env("PROTON_USE_VODKAGFX", "vodkagfx")
-      _ = self.check_env("PROTON_USE_VODKAGFX11", "vodkagfx")
+    if !self.check_env("PROTON_USE_SHOCHUGFX", "shochugfx")
+      _ = self.check_env("PROTON_USE_SHOCHUGFX11", "shochugfx")
     end
     _ = self.check_env("PROTON_NO_D3D11", "nod3d11")
     _ = self.check_env("PROTON_NO_D3D10", "nod3d10")
 
-    use_vodka_gfx = @compat_config.has("vodkagfx")
-    resolved_base = build_vodka_dll_path(proton.lib_dir, !use_vodka_gfx, @orig_env.get("VODKADLLPATH") ?? "")
+    use_shochu_gfx = @compat_config.has("shochugfx")
+    resolved_base = build_shochu_dll_path(proton.lib_dir, !use_shochu_gfx, @orig_env.get("SHOCHUDLLPATH") ?? "")
     resolved_host_rt = steamrt.discover_host_runtime_dll_dir(@env_map, @env_map.get("STEAM_COMPAT_CLIENT_INSTALL_PATH") ?? "")
-    @env_map.set("VODKADLLPATH", steamrt.append_fallback_dll_dir(resolved_base, resolved_host_rt))
+    @env_map.set("SHOCHUDLLPATH", steamrt.append_fallback_dll_dir(resolved_base, resolved_host_rt))
 
     _ = self.check_env("PROTON_NO_FSYNC", "nofsync")
     _ = self.check_env("PROTON_NO_ESYNC", "noesync")
@@ -2325,14 +2325,14 @@ class Session
     _ = self.check_env("PROTON_ENABLE_WAYLAND", "wayland")
 
     if @compat_config.has("nofsync")
-      _ = @env_map.remove("VODKA_FSYNC")
+      _ = @env_map.remove("SHOCHU_FSYNC")
     else
-      @env_map.set("VODKA_FSYNC", "1")
+      @env_map.set("SHOCHU_FSYNC", "1")
     end
     if @compat_config.has("noesync")
-      _ = @env_map.remove("VODKA_ESYNC")
+      _ = @env_map.remove("SHOCHU_ESYNC")
     else
-      @env_map.set("VODKA_ESYNC", "1")
+      @env_map.set("SHOCHU_ESYNC", "1")
     end
     if @compat_config.has("oldglstr")
       @env_map.set("MESA_EXTENSION_MAX_YEAR", "2003")
@@ -2367,30 +2367,30 @@ class Session
     end
 
     if @compat_config.has("forcelgadd")
-      @env_map.set("VODKA_LARGE_ADDRESS_AWARE", "1")
+      @env_map.set("SHOCHU_LARGE_ADDRESS_AWARE", "1")
     elsif @compat_config.has("noforcelgadd")
-      @env_map.set("VODKA_LARGE_ADDRESS_AWARE", "0")
+      @env_map.set("SHOCHU_LARGE_ADDRESS_AWARE", "0")
     end
     if @compat_config.has("heapdelayfree")
-      @env_map.set("VODKA_HEAP_DELAY_FREE", "1")
+      @env_map.set("SHOCHU_HEAP_DELAY_FREE", "1")
     end
     if @compat_config.has("heapzeromemory")
-      @env_map.set("VODKA_HEAP_ZERO_MEMORY", "1")
+      @env_map.set("SHOCHU_HEAP_ZERO_MEMORY", "1")
     end
     if @compat_config.has("heaptopdown")
-      @env_map.set("VODKA_HEAP_TOP_DOWN", "1")
+      @env_map.set("SHOCHU_HEAP_TOP_DOWN", "1")
     end
     if @compat_config.has("hidevggpu")
-      @env_map.set("VODKA_HIDE_VANGOGH_GPU", "1")
+      @env_map.set("SHOCHU_HIDE_VANGOGH_GPU", "1")
     end
     if @compat_config.has("hidenvgpu") and !@compat_config.has("forcenvapi")
-      @env_map.set("VODKA_HIDE_NVIDIA_GPU", "1")
+      @env_map.set("SHOCHU_HIDE_NVIDIA_GPU", "1")
     end
     if @compat_config.has("hideintelgpu")
-      @env_map.set("VODKA_HIDE_INTEL_GPU", "1")
+      @env_map.set("SHOCHU_HIDE_INTEL_GPU", "1")
     end
     if @compat_config.has("hideapu")
-      @env_map.set("VODKA_HIDE_APU", "1")
+      @env_map.set("SHOCHU_HIDE_APU", "1")
     end
     if @compat_config.has("usenativexinput13")
       @dll_overrides.set("xinput1_3", "n")
@@ -2399,10 +2399,10 @@ class Session
       @dll_overrides.set("libglesv2", "d")
     end
     if @compat_config.has("nomfdxgiman")
-      @env_map.set("VODKA_DO_NOT_CREATE_DXGI_DEVICE_MANAGER", "1")
+      @env_map.set("SHOCHU_DO_NOT_CREATE_DXGI_DEVICE_MANAGER", "1")
     end
     if @compat_config.has("noopwr")
-      @env_map.set("VODKA_DISABLE_VULKAN_OPWR", "1")
+      @env_map.set("SHOCHU_DISABLE_VULKAN_OPWR", "1")
     end
 
     if @compat_config.has("wayland")
@@ -2429,14 +2429,14 @@ class Session
       @env_map.set("FNA3D_FORCE_DRIVER", "D3D11")
     end
     if @compat_config.has("nohardwarescheduling")
-      @env_map.set("VODKA_DISABLE_HARDWARE_SCHEDULING", "1")
+      @env_map.set("SHOCHU_DISABLE_HARDWARE_SCHEDULING", "1")
     end
     crash_dir = @env_map.get("PROTON_CRASH_REPORT_DIR")
     if crash_dir != nil
-      @env_map.set("VODKA_CRASH_REPORT_DIR", crash_dir)
+      @env_map.set("SHOCHU_CRASH_REPORT_DIR", crash_dir)
     end
     if @compat_config.has("noxim")
-      @env_map.set("VODKA_DISABLE_XIM", "1")
+      @env_map.set("SHOCHU_DISABLE_XIM", "1")
     end
     shader_path = @env_map.get("STEAM_COMPAT_SHADER_PATH")
     if shader_path != nil
@@ -2457,10 +2457,10 @@ class Session
       end
     end
 
-    nv_dir = gpu_nv.find_nvidia_vodka_dll_dir_for_distro(@host_distro)
+    nv_dir = gpu_nv.find_nvidia_shochu_dll_dir_for_distro(@host_distro)
     if nv_dir.len > 0
-      @nvidia_vodka_dll_dir = nv_dir
-      @env_map.set("NVIDIA_VODKA_DLL_DIR", nv_dir)
+      @nvidia_shochu_dll_dir = nv_dir
+      @env_map.set("NVIDIA_SHOCHU_DLL_DIR", nv_dir)
     end
 
     if nonzero(@env_map.get("PROTON_LOG") ?? "")
@@ -2541,7 +2541,7 @@ class Session
         end
         self.write_log("======================\n")
       else
-        @env_map.set("VODKADEBUG", "-all")
+        @env_map.set("SHOCHUDEBUG", "-all")
       end
     end
 
@@ -2557,13 +2557,13 @@ class Session
     end
     compat.sync_appcache(self)
 
-    apply_graphics_dll_overrides(@dll_overrides, @compat_config, @env_map.get("VODKADLLOVERRIDES") ?? "")
-    apply_speech_dll_overrides(@dll_overrides, @env_map.get("VODKADLLOVERRIDES") ?? "")
+    apply_graphics_dll_overrides(@dll_overrides, @compat_config, @env_map.get("SHOCHUDLLOVERRIDES") ?? "")
+    apply_speech_dll_overrides(@dll_overrides, @env_map.get("SHOCHUDLLOVERRIDES") ?? "")
     if @compat_config.has("nativevulkanloader")
       @dll_overrides.set("vulkan-1", "n")
     end
     if @compat_config.has("forcenvapi")
-      @env_map.set("VODKA_HIDE_AMD_GPU", "1")
+      @env_map.set("SHOCHU_HIDE_AMD_GPU", "1")
     end
 
     appid = @orig_env.get("STEAM_COMPAT_APP_ID") ?? ""
@@ -2578,7 +2578,7 @@ class Session
 
     steam_appid = @orig_env.get("SteamAppId") ?? ""
     if steam_appid.len > 0
-      if !str.contains(@env_map.get("VODKADLLOVERRIDES") ?? "", "atiadlxx") and steam_appid == "2767030"
+      if !str.contains(@env_map.get("SHOCHUDLLOVERRIDES") ?? "", "atiadlxx") and steam_appid == "2767030"
         @dll_overrides.set("atiadlxx", "b")
       end
       if !@env_map.has("PROTON_LIMIT_ADDRESS_SPACE") and quirks.contains(quirks.limit_addr_space_appids(), steam_appid)
@@ -2596,7 +2596,7 @@ class Session
       ov_parts.push("#{k}=#{v}")
       ki += 1
     end
-    append_env(@env_map, "VODKADLLOVERRIDES", str.join(ov_parts, ";"), ";")
+    append_env(@env_map, "SHOCHUDLLOVERRIDES", str.join(ov_parts, ";"), ";")
     true
   end
 
@@ -2657,7 +2657,7 @@ class Session
     remote_pid: I32 = -1
     if @remote_debug_cmd.len > 0
       r_args = Array[String].new()
-      r_args.push(proton.vodka_bin)
+      r_args.push(proton.shochu_bin)
       first = @remote_debug_cmd[0]
       if !str.starts_with(first, "/")
         first = proton.base_dir + first
@@ -2675,28 +2675,28 @@ class Session
         out_fd = @log_fd
         err_fd = @log_fd
       end
-      remote_pid = posix.spawn_full(proton.vodka_bin, r_args, env_arr, "", false, out_fd, err_fd)
+      remote_pid = posix.spawn_full(proton.shochu_bin, r_args, env_arr, "", false, out_fd, err_fd)
     end
 
     sgi = @orig_env.get("SteamGameId") ?? ""
-    preloader_cand = proton.lib_dir + "vodka/x86_64-unix/vodka-preloader"
-    vodka_unix_cand = proton.lib_dir + "vodka/x86_64-unix/vodka-loader"
-    use_vodka_direct = fsutil.file_exists(proton.vodka_bin, true)
-    dist_steam_cand = proton.lib_dir + "vodka/" + proton.host_pe_arch + "/steam.exe"
+    preloader_cand = proton.lib_dir + "shochu/x86_64-unix/shochu-preloader"
+    shochu_unix_cand = proton.lib_dir + "shochu/x86_64-unix/shochu-loader"
+    use_shochu_direct = fsutil.file_exists(proton.shochu_bin, true)
+    dist_steam_cand = proton.lib_dir + "shochu/" + proton.host_pe_arch + "/steam.exe"
     has_steam_helper = fsutil.file_exists(dist_steam_cand, true)
 
     if quirks.contains(quirks.cod_steam_exe_game_ids(), sgi)
-      cmd_args.push(proton.vodka_bin)
+      cmd_args.push(proton.shochu_bin)
       cmd_args.push("c:\\Program Files (x86)\\Steam\\steam.exe")
-    elsif !use_vodka_direct and proton.host_pe_arch == "x86_64-windows" and fsutil.file_exists(preloader_cand, true) and fsutil.file_exists(vodka_unix_cand, true)
-      @env_map.set("VODKALOADERNOEXEC", "1")
+    elsif !use_shochu_direct and proton.host_pe_arch == "x86_64-windows" and fsutil.file_exists(preloader_cand, true) and fsutil.file_exists(shochu_unix_cand, true)
+      @env_map.set("SHOCHULOADERNOEXEC", "1")
       cmd_args.push(preloader_cand)
-      cmd_args.push(vodka_unix_cand)
+      cmd_args.push(shochu_unix_cand)
       if has_steam_helper
         cmd_args.push("c:\\windows\\system32\\steam.exe")
       end
     else
-      cmd_args.push(proton.vodka_bin)
+      cmd_args.push(proton.shochu_bin)
       if has_steam_helper
         cmd_args.push("c:\\windows\\system32\\steam.exe")
       end
@@ -2770,7 +2770,7 @@ def pisco_usage() -> String
   s = s + "Steam Play compatibility tool launcher.\n\n"
   s = s + "Verbs:\n"
   s = s + "  run <exe> [args...]                 Prepare prefix and run Windows executable\n"
-  s = s + "  waitforexitandrun <exe> [args...]   Wait for vodkaserver then run executable\n"
+  s = s + "  waitforexitandrun <exe> [args...]   Wait for shochuserver then run executable\n"
   s = s + "  runinprefix <cmd> [args...]         Run command inside existing prefix\n"
   s = s + "  destroyprefix                       Remove tracked prefix files\n"
   s = s + "  getcompatpath <unix-path>           Translate host path to Windows path\n"
@@ -2819,7 +2819,7 @@ def run_main(args: Array[String]) -> I32
   compat = CompatData.new(compat_data_path)
   session = Session.new(orig_env)
   defer session.close_log()
-  session.init_vodka(proton, compat)
+  session.init_shochu(proton, compat)
 
   if proton.missing_default_prefix()
     proton.make_default_prefix(session)
@@ -2839,11 +2839,11 @@ def run_main(args: Array[String]) -> I32
     compat.setup_game_and_steam_drives(session)
     return session.run(proton, slice_args(args, 2))
   elsif verb == "waitforexitandrun"
-    _ = session.run_proc([proton.vodka_server_bin, "-w"], nil)
+    _ = session.run_proc([proton.shochu_server_bin, "-w"], nil)
     return session.run(proton, slice_args(args, 2))
   elsif verb == "runinprefix"
     cmd = Array[String].new()
-    cmd.push(proton.vodka_bin)
+    cmd.push(proton.shochu_bin)
     rest = slice_args(args, 2)
     i: Usize = 0
     while i < rest.len
@@ -2859,10 +2859,10 @@ def run_main(args: Array[String]) -> I32
       return 1
     end
     out = ""
-    if fsutil.file_exists(proton.vodka_path_bin, true)
-      out = session.run_proc_capture_stdout([proton.vodka_path_bin, "-w", args[2]])
+    if fsutil.file_exists(proton.shochu_path_bin, true)
+      out = session.run_proc_capture_stdout([proton.shochu_path_bin, "-w", args[2]])
     else
-      out = session.run_proc_capture_stdout([proton.vodka_bin, "vodkapath", "-w", args[2]])
+      out = session.run_proc_capture_stdout([proton.shochu_bin, "shochupath", "-w", args[2]])
     end
     process.print(out)
     return 0
@@ -2871,10 +2871,10 @@ def run_main(args: Array[String]) -> I32
       return 1
     end
     out = ""
-    if fsutil.file_exists(proton.vodka_path_bin, true)
-      out = session.run_proc_capture_stdout([proton.vodka_path_bin, args[2]])
+    if fsutil.file_exists(proton.shochu_path_bin, true)
+      out = session.run_proc_capture_stdout([proton.shochu_path_bin, args[2]])
     else
-      out = session.run_proc_capture_stdout([proton.vodka_bin, "vodkapath", args[2]])
+      out = session.run_proc_capture_stdout([proton.shochu_bin, "shochupath", args[2]])
     end
     process.print(out)
     return 0

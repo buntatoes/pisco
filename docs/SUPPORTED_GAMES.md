@@ -1,6 +1,6 @@
 # Supported Games
 
-Compatibility status for games tested under **Pisco** (`Vodka` + `Bitters` + `Tonic`). See [buntatoes.dev](https://buntatoes.dev) for the live tracker.
+Compatibility status for games tested under **Pisco** (`Shochu` + `Bitters` + `Tonic`). See [buntatoes.dev](https://buntatoes.dev) for the live tracker.
 
 **Legend:** **Playable** (end-to-end rendering, input, audio, clean exit) · **Works with Conditions** (tweaks or single-player only) · **In Progress** (active bring-up) · **Planned** (queued) · **Broken** (blocked/unmaintained).
 

@@ -1423,7 +1423,7 @@ const Generator = struct {
             \\
             \\#include "windef.h"
             \\#include "winbase.h"
-            \\#include "vodka/debug.h"
+            \\#include "shochu/debug.h"
             \\
             \\#include "flatapi.h"
             \\
@@ -1511,7 +1511,7 @@ const Generator = struct {
             \\}}
             \\#else
             \\
-            \\VODKA_DEFAULT_DEBUG_CHANNEL(vrclient);
+            \\SHOCHU_DEFAULT_DEBUG_CHANNEL(vrclient);
             \\
             \\pfn_call_flat_method
             \\get_call_flat_method_pfn( int param_count, BOOL has_floats, BOOL is_4th_float )
@@ -1588,7 +1588,7 @@ const Generator = struct {
                     \\
                     \\#include "flatapi.h"
                     \\
-                    \\VODKA_DEFAULT_DEBUG_CHANNEL(vrclient);
+                    \\SHOCHU_DEFAULT_DEBUG_CHANNEL(vrclient);
                     \\
                     \\
                 );
@@ -1969,7 +1969,7 @@ const Generator = struct {
             \\#pragma makedep unix
             \\#endif
             \\
-            \\extern "C" const unixlib_entry_t vodka_unix_call_funcs[] =
+            \\extern "C" const unixlib_entry_t shochu_unix_call_funcs[] =
             \\{
             \\
         );
@@ -1985,7 +1985,7 @@ const Generator = struct {
             \\};
             \\
             \\#if defined(__x86_64__) || defined(__aarch64__)
-            \\extern "C" const unixlib_entry_t vodka_unix_call_wow64_funcs[] =
+            \\extern "C" const unixlib_entry_t shochu_unix_call_wow64_funcs[] =
             \\{
             \\
         );

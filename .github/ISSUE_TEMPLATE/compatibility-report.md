@@ -1,6 +1,6 @@
 ---
 name: Compatibility Report
-about: Report a game compatibility issue with Pisco, Vodka, Bitters, or Tonic.
+about: Report a game compatibility issue with Pisco, Shochu, Bitters, or Tonic.
 
 ---
 
@@ -9,11 +9,11 @@ about: Report a game compatibility issue with Pisco, Vodka, Bitters, or Tonic.
 ## Game Details
 - **Game title:**
 - **Steam AppID / Launcher:** <!-- e.g. 292030 (Steam), or non-Steam launcher -->
-- **Launch options / `user_settings.json` overrides:** <!-- e.g. PISCO_ENABLE_WAYLAND=1, PROTON_USE_VODKAGFX=1, or none -->
+- **Launch options / `user_settings.json` overrides:** <!-- e.g. PISCO_ENABLE_WAYLAND=1, PROTON_USE_SHOCHUGFX=1, or none -->
 
 ## Version Information
 - **Pisco version:** <!-- Release version (e.g. Pisco 0.1) or branch/commit if built from source -->
-- **Vodka / Bitters / Tonic version (if built from source):** <!-- Branch/commit or "bundled with release" -->
+- **Shochu / Bitters / Tonic version (if built from source):** <!-- Branch/commit or "bundled with release" -->
 
 ## Hardware & OS Details
 - **CPU:** <!-- e.g. AMD Ryzen 7 7800X3D -->

@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: BSD-3-Clause
 # Copyright (c) 2026 buntatoes
 #
-# Post-deploy regression gate core library for the Pisco / Vodka / Bitters / Tonic stack.
+# Post-deploy regression gate core library for the Pisco / Shochu / Bitters / Tonic stack.
 
 import "std/result"
 import "std/env" as env
@@ -208,7 +208,7 @@ def present_clears_minimum(index: I64, min_frame: I64) -> Bool
 end
 
 def parse_swap_size(line: String) -> SwapSize?
-  idx = str.index_of(line, "vodka-gl: SwapBuffers #")
+  idx = str.index_of(line, "shochu-gl: SwapBuffers #")
   if idx == nil
     return nil
   end
@@ -276,7 +276,7 @@ end
 
 def common_crash_patterns() -> Array[String]
   [
-    "vodka-seh: unhandled",
+    "shochu-seh: unhandled",
     "compileDxbcToSpirv failed",
     "Segmentation fault",
     "SIGSEGV",
@@ -318,9 +318,9 @@ def default_known_games() -> Array[GameSpec]
   out.push(g_9kings)
 
   g_balatro = GameSpec.new("balatro", "Balatro", "2379780", "Balatro/Balatro.exe", "core", 18, 4.0, "Love2D OpenGL")
-  g_balatro.required_patterns.push("vodka-gl: createWglContext OK")
-  g_balatro.required_patterns.push("vodka-gl: SwapBuffers #")
-  g_balatro.fail_patterns = ["vodka-seh: unhandled", "Segmentation fault", "panic:"]
+  g_balatro.required_patterns.push("shochu-gl: createWglContext OK")
+  g_balatro.required_patterns.push("shochu-gl: SwapBuffers #")
+  g_balatro.fail_patterns = ["shochu-seh: unhandled", "Segmentation fault", "panic:"]
   g_balatro.min_swap_width = 640
   g_balatro.min_swap_height = 480
   out.push(g_balatro)
@@ -346,9 +346,9 @@ def default_known_games() -> Array[GameSpec]
   g_phasmo.min_color_buckets = 40
   out.push(g_phasmo)
 
-  out.push(make_catalog_game("cuphead", "Cuphead", "268910", "Cuphead/Cuphead.exe", "bitters-present-gpu #1:|bitters-d3d9|vodka-pe", 22, "Unity"))
-  out.push(make_catalog_game("amongus", "Among Us", "945360", "Among Us/Among Us.exe", "bitters-present-gpu #1:|vodka-pe", 20, "Unity IL2CPP"))
-  out.push(make_catalog_game("castlecrashers", "Castle Crashers", "204360", "CastleCrashers/castle.exe", "bitters-present-gpu #1:|bitters-d3d9|vodka-pe", 18, "32-bit D3D9"))
+  out.push(make_catalog_game("cuphead", "Cuphead", "268910", "Cuphead/Cuphead.exe", "bitters-present-gpu #1:|bitters-d3d9|shochu-pe", 22, "Unity"))
+  out.push(make_catalog_game("amongus", "Among Us", "945360", "Among Us/Among Us.exe", "bitters-present-gpu #1:|shochu-pe", 20, "Unity IL2CPP"))
+  out.push(make_catalog_game("castlecrashers", "Castle Crashers", "204360", "CastleCrashers/castle.exe", "bitters-present-gpu #1:|bitters-d3d9|shochu-pe", 18, "32-bit D3D9"))
   out.push(make_catalog_game("ds3", "DARK SOULS III", "374320", "DARK SOULS III/Game/DarkSoulsIII.exe", "bitters-present-gpu #1:", 25, "FromSoftware D3D11"))
   out.push(make_catalog_game("eldenring", "ELDEN RING", "1245620", "ELDEN RING/Game/eldenring.exe", "bitters-present-gpu #1:|bitters-d3d12", 30, "FromSoftware D3D12"))
   out.push(make_catalog_game("nier_automata", "NieR:Automata", "524220", "NieRAutomata/NieRAutomata.exe", "bitters-present-gpu #1:", 25, "Platinum D3D11"))
@@ -358,10 +358,10 @@ def default_known_games() -> Array[GameSpec]
   out.push(make_catalog_game("outlast_trials", "The Outlast Trials", "1304930", "The Outlast Trials/OPP/Binaries/Win64/TOTClient-Win64-Shipping.exe", "bitters-present-gpu #1:|bitters-d3d12", 30, "UE4"))
   out.push(make_catalog_game("sotf", "Sons Of The Forest", "1326470", "Sons Of The Forest/SonsOfTheForest.exe", "bitters-present-gpu #1:", 25, "Unity"))
   out.push(make_catalog_game("eu5", "Europa Universalis V", "3450310", "Europa Universalis V/binaries/eu5.exe", "bitters-present-gpu #1:|bitters-d3d12|vkCreateSwapchain", 30, "Clausewitz"))
-  out.push(make_catalog_game("how_to_fish", "How to Fish", "4001890", "How to Fish/How to Fish/How to Fish.exe", "bitters-present-gpu #1:|vodka-pe", 20, "Indie"))
-  out.push(make_catalog_game("deadlock", "Deadlock", "1422450", "Deadlock/game/bin/win64/deadlock.exe", "bitters-present-gpu #1:|vkCreateSwapchain|vodka-pe", 25, "Source 2"))
-  out.push(make_catalog_game("warframe", "Warframe", "230410", "Warframe/Warframe.x64.exe", "bitters-present-gpu #1:|bitters-d3d12|vodka-pe", 25, "Evolution Engine"))
-  out.push(make_catalog_game("l4d2", "Left 4 Dead 2", "550", "Left 4 Dead 2/left4dead2.exe", "bitters-present-gpu #1:|bitters-d3d9|vodka-pe", 20, "Source 32-bit"))
+  out.push(make_catalog_game("how_to_fish", "How to Fish", "4001890", "How to Fish/How to Fish/How to Fish.exe", "bitters-present-gpu #1:|shochu-pe", 20, "Indie"))
+  out.push(make_catalog_game("deadlock", "Deadlock", "1422450", "Deadlock/game/bin/win64/deadlock.exe", "bitters-present-gpu #1:|vkCreateSwapchain|shochu-pe", 25, "Source 2"))
+  out.push(make_catalog_game("warframe", "Warframe", "230410", "Warframe/Warframe.x64.exe", "bitters-present-gpu #1:|bitters-d3d12|shochu-pe", 25, "Evolution Engine"))
+  out.push(make_catalog_game("l4d2", "Left 4 Dead 2", "550", "Left 4 Dead 2/left4dead2.exe", "bitters-present-gpu #1:|bitters-d3d9|shochu-pe", 20, "Source 32-bit"))
   out
 end
 
@@ -580,7 +580,7 @@ def resolve_installed_games(steam_libs: Array[String]) -> ResolvedGamesResult
                     native_skipped.push(NativeSkippedEntry.new(gname, appid))
                   else
                     rel = fsutil.relative_path(exe, path.join(sa_dir, "common")) ?? exe
-                    ng = make_catalog_game(slugify(gname), gname, appid, rel, "bitters-present-gpu #1:|bitters-d3d|vkCreateSwapchain|vodka-pe", 25, "auto-discovered")
+                    ng = make_catalog_game(slugify(gname), gname, appid, rel, "bitters-present-gpu #1:|bitters-d3d|vkCreateSwapchain|shochu-pe", 25, "auto-discovered")
                     ng.abs_exe = exe
                     ng.steam_lib = lib
                     known.push(ng)
@@ -641,7 +641,7 @@ def run_unit_tests(projects_dir: String) -> Array[CheckResult]
 
   results.push(run_suite_cmd("pisco (H)", path.join(projects_dir, "pisco"), ["hlc", "test", "-I", "h", "h/tests"], env_arr))
   results.push(run_suite_cmd("pisco (Zig)", path.join(projects_dir, "pisco"), ["zig", "build", "test"], env_arr))
-  results.push(run_suite_cmd("vodka (Zig)", path.join(projects_dir, "vodka"), ["zig", "build", "test"], env_arr))
+  results.push(run_suite_cmd("shochu (Zig)", path.join(projects_dir, "shochu"), ["zig", "build", "test"], env_arr))
   results.push(run_suite_cmd("bitters (Zig)", path.join(projects_dir, "bitters"), ["zig", "build", "test"], env_arr))
   results.push(run_suite_cmd("bitters GPU golden-pixel (Zig)", path.join(projects_dir, "bitters"), ["zig", "build", "test-gpu"], env_arr))
   results.push(run_suite_cmd("tonic (H / zig build)", path.join(projects_dir, "tonic"), ["zig", "build", "test"], env_arr))
@@ -684,11 +684,11 @@ def run_abi_checks(pisco_dir: String) -> Array[CheckResult]
   env_arr = posix.env_map_to_array(env_map)
   t0 = posix.monotonic_sec()
 
-  # 1. Check 3-way libvodka_ntdll.so sync
+  # 1. Check 3-way libshochu_ntdll.so sync
   ntdll_paths = [
-    path.join(pisco_dir, "files/lib/libvodka_ntdll.so"),
-    path.join(pisco_dir, "files/lib/vodka/libvodka_ntdll.so"),
-    path.join(pisco_dir, "files/lib/vodka/x86_64-unix/ntdll.so")
+    path.join(pisco_dir, "files/lib/libshochu_ntdll.so"),
+    path.join(pisco_dir, "files/lib/shochu/libshochu_ntdll.so"),
+    path.join(pisco_dir, "files/lib/shochu/x86_64-unix/ntdll.so")
   ]
   hashes = Array[String].new()
   missing = Array[String].new()
@@ -704,11 +704,11 @@ def run_abi_checks(pisco_dir: String) -> Array[CheckResult]
   end
   dur1 = posix.monotonic_sec() - t0
   if missing.len > 0
-    results.push(CheckResult.new("ABI", "libvodka_ntdll.so 3-way sync", false, false, dur1, "missing: " + str.join(missing, ", ")))
+    results.push(CheckResult.new("ABI", "libshochu_ntdll.so 3-way sync", false, false, dur1, "missing: " + str.join(missing, ", ")))
   elsif hashes.len == 3 and hashes[0] == hashes[1] and hashes[1] == hashes[2]
-    results.push(CheckResult.new("ABI", "libvodka_ntdll.so 3-way sync", true, false, dur1, "sha256=" + hashes[0].slice(0, 12).to_string))
+    results.push(CheckResult.new("ABI", "libshochu_ntdll.so 3-way sync", true, false, dur1, "sha256=" + hashes[0].slice(0, 12).to_string))
   else
-    results.push(CheckResult.new("ABI", "libvodka_ntdll.so 3-way sync", false, false, dur1, "deployed libvodka_ntdll.so copies diverged"))
+    results.push(CheckResult.new("ABI", "libshochu_ntdll.so 3-way sync", false, false, dur1, "deployed libshochu_ntdll.so copies diverged"))
   end
 
   # 2. Check Bitters d3d11.dll & dxgi.dll sync
@@ -718,8 +718,8 @@ def run_abi_checks(pisco_dir: String) -> Array[CheckResult]
   di: Usize = 0
   while di < dlls.len
     dll = dlls[di]
-    a = path.join(path.join(pisco_dir, "files/lib/vodka/bitters/x86_64-windows"), dll)
-    b = path.join(path.join(pisco_dir, "files/lib/vodka/x86_64-windows"), dll)
+    a = path.join(path.join(pisco_dir, "files/lib/shochu/bitters/x86_64-windows"), dll)
+    b = path.join(path.join(pisco_dir, "files/lib/shochu/x86_64-windows"), dll)
     ha = sha256_file(a)
     hb = sha256_file(b)
     if ha == nil or hb == nil or ha != hb
@@ -734,19 +734,19 @@ def run_abi_checks(pisco_dir: String) -> Array[CheckResult]
   # 3. Zero AVX-512 zmm & GLIBC <= 2.31
   elf_targets = [
     path.join(pisco_dir, "pisco"),
-    path.join(pisco_dir, "files/bin/vodka-pe"),
-    path.join(pisco_dir, "files/lib/libvodka_ntdll.so"),
+    path.join(pisco_dir, "files/bin/shochu-pe"),
+    path.join(pisco_dir, "files/lib/libshochu_ntdll.so"),
     path.join(pisco_dir, "files/bin/tonic"),
     path.join(pisco_dir, "files/lib/libtonic.so"),
     path.join(pisco_dir, "files/lib/libgraphene-1.0.so.0")
   ]
   zmm_targets = [
     path.join(pisco_dir, "pisco"),
-    path.join(pisco_dir, "files/bin/vodka-pe"),
-    path.join(pisco_dir, "files/lib/libvodka_ntdll.so"),
-    path.join(pisco_dir, "files/lib/vodka/bitters/x86_64-windows/d3d11.dll"),
-    path.join(pisco_dir, "files/lib/vodka/bitters/x86_64-windows/dxgi.dll"),
-    path.join(pisco_dir, "files/lib/vodka/tonic/x86_64-windows/sapi.dll"),
+    path.join(pisco_dir, "files/bin/shochu-pe"),
+    path.join(pisco_dir, "files/lib/libshochu_ntdll.so"),
+    path.join(pisco_dir, "files/lib/shochu/bitters/x86_64-windows/d3d11.dll"),
+    path.join(pisco_dir, "files/lib/shochu/bitters/x86_64-windows/dxgi.dll"),
+    path.join(pisco_dir, "files/lib/shochu/tonic/x86_64-windows/sapi.dll"),
     path.join(pisco_dir, "files/lib/libtonic.so"),
     path.join(pisco_dir, "files/lib/libgraphene-1.0.so.0")
   ]
@@ -938,7 +938,7 @@ end
 def run_arch_checks(projects_dir: String) -> Array[CheckResult]
   results = Array[CheckResult].new()
 
-  # 1. Cross-repo Game -> Engine profile parity check across pisco, vodka, bitters, tonic.
+  # 1. Cross-repo Game -> Engine profile parity check across pisco, shochu, bitters, tonic.
   t0 = posix.monotonic_sec()
   pisco_games_dir = path.join(projects_dir, "pisco/h/internal/gamefixes/games")
   pisco_ext = ".hln"
@@ -961,10 +961,10 @@ def run_arch_checks(projects_dir: String) -> Array[CheckResult]
     tonic_ext = ".hln"
   end
 
-  repo_names = ["pisco", "vodka", "bitters", "tonic"]
+  repo_names = ["pisco", "shochu", "bitters", "tonic"]
   repo_dirs = [
     pisco_games_dir,
-    path.join(projects_dir, "vodka/vodka/src/ntdll/games"),
+    path.join(projects_dir, "shochu/shochu/src/ntdll/games"),
     path.join(projects_dir, "bitters/src/games"),
     tonic_games_dir
   ]
@@ -1029,7 +1029,7 @@ def run_arch_checks(projects_dir: String) -> Array[CheckResult]
   if parity_errs.len > 0
     p_detail = str.join(parity_errs, "; ")
   end
-  results.push(CheckResult.new("ARCH", "Cross-repo profile parity (pisco/vodka/bitters/tonic)", parity_errs.len == 0, false, posix.monotonic_sec() - t0, p_detail))
+  results.push(CheckResult.new("ARCH", "Cross-repo profile parity (pisco/shochu/bitters/tonic)", parity_errs.len == 0, false, posix.monotonic_sec() - t0, p_detail))
 
   # 2. Tier-1 Core zero-leak static lint (no game names/AppIDs in production Core files).
   t1 = posix.monotonic_sec()
@@ -1042,7 +1042,7 @@ def run_arch_checks(projects_dir: String) -> Array[CheckResult]
     path.join(projects_dir, "bitters/src/dxgi"),
     path.join(projects_dir, "bitters/src/shader"),
     path.join(projects_dir, "bitters/src/vk"),
-    path.join(projects_dir, "vodka/vodka/src/ntdll")
+    path.join(projects_dir, "shochu/shochu/src/ntdll")
   ]
   leaks = Array[String].new()
   ci: Usize = 0
@@ -1086,7 +1086,7 @@ def run_arch_checks(projects_dir: String) -> Array[CheckResult]
   if leaks.len > 0
     l_detail = str.join(leaks, ", ")
   end
-  results.push(CheckResult.new("ARCH", "Tier-1 Core zero-leak static lint (vodka/bitters)", leaks.len == 0, false, posix.monotonic_sec() - t1, l_detail))
+  results.push(CheckResult.new("ARCH", "Tier-1 Core zero-leak static lint (shochu/bitters)", leaks.len == 0, false, posix.monotonic_sec() - t1, l_detail))
   results
 end
 
@@ -1873,7 +1873,7 @@ end
 
 def regress_usage() -> String
   s = "Usage: pisco-regress [flags]\n\n"
-  s = s + "Post-deploy regression gate for the Pisco / Vodka / Bitters / Tonic stack.\n\n"
+  s = s + "Post-deploy regression gate for the Pisco / Shochu / Bitters / Tonic stack.\n\n"
   s = s + "Flags:\n"
   s = s + "  -list                 List all known and auto-discovered Steam games\n"
   s = s + "  -all                  Run live tests for every installed Windows game\n"
@@ -1889,7 +1889,7 @@ def regress_usage() -> String
   s = s + "  -json <path>          Write JSON summary report to path\n"
   s = s + "  -pisco-dir <dir>      Deployed Pisco compatibility tool directory\n"
   s = s + "  -steam-client <dir>   Local Steam client directory\n"
-  s = s + "  -projects-dir <dir>   Parent directory containing pisco/vodka/bitters repos\n"
+  s = s + "  -projects-dir <dir>   Parent directory containing pisco/shochu/bitters repos\n"
   s = s + "  -env <KEY=VAL>        Extra environment variable for live runs (repeatable)\n"
   s + "  -steam-lib <dir>      Additional Steam library path (repeatable)\n"
 end

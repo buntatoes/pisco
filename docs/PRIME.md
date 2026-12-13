@@ -8,7 +8,7 @@ At launch, Pisco inspects `/sys/bus/pci/devices` and automatically sets user-ove
 - **Hybrid proprietary NVIDIA (`nvidia`):** `__NV_PRIME_RENDER_OFFLOAD=1`, `__VK_LAYER_NV_optimus=NVIDIA_only`, `__GLX_VENDOR_LIBRARY_NAME=nvidia`.
 - **Hybrid discrete AMD (`amdgpu`) or Intel Arc (`xe`/`i915`):** `DRI_PRIME=1`.
 
-Bitters prioritizes discrete Vulkan GPUs automatically (with `VODKA_HIDE_NVIDIA_GPU` / `VODKA_HIDE_AMD_GPU` overrides).
+Bitters prioritizes discrete Vulkan GPUs automatically (with `SHOCHU_HIDE_NVIDIA_GPU` / `SHOCHU_HIDE_AMD_GPU` overrides).
 
 ## Manual Steam Launch Options
 
@@ -22,4 +22,4 @@ Bitters prioritizes discrete Vulkan GPUs automatically (with `VODKA_HIDE_NVIDIA_
 ## Troubleshooting
 
 - Try disabling in-game vsync if PRIME causes stutters or freezes.
-- Verify selected adapter with `PISCO_LOG=1 VODKADEBUG=+d3d BITTERS_TRACE=1 %command%` and check `steam-$APPID.log` (remove logging flags afterward).
+- Verify selected adapter with `PISCO_LOG=1 SHOCHUDEBUG=+d3d BITTERS_TRACE=1 %command%` and check `steam-$APPID.log` (remove logging flags afterward).

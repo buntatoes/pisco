@@ -284,10 +284,10 @@ fn envNonzero(name: [*:0]const u8) bool {
     return slice.len > 0 and slice[0] != '0';
 }
 
-fn vodkaGetDosFileName(unix_path: [*:0]const u8) ?[*:0]WCHAR {
+fn shochuGetDosFileName(unix_path: [*:0]const u8) ?[*:0]WCHAR {
     const FnType = *const fn ([*:0]const u8) callconv(.c) ?[*:0]WCHAR;
     const k32 = GetModuleHandleW(L("kernel32")) orelse return null;
-    const ptr = GetProcAddress(k32, "vodka_get_dos_file_name") orelse return null;
+    const ptr = GetProcAddress(k32, "shochu_get_dos_file_name") orelse return null;
     const f: FnType = @ptrCast(@alignCast(ptr));
     return f(unix_path);
 }
@@ -349,7 +349,7 @@ fn writeFileW(filename: [*:0]const WCHAR, data: []const u8) void {
 }
 
 fn escapePathUnixToDos(allocator: std.mem.Allocator, path: [*:0]const u8) ?[]u8 {
-    const dos = vodkaGetDosFileName(path) orelse return null;
+    const dos = shochuGetDosFileName(path) orelse return null;
     defer _ = HeapFree(GetProcessHeap(), 0, @ptrCast(dos));
 
     const dos_slice = std.mem.span(dos);
@@ -496,7 +496,7 @@ fn fixupCmdlinePaths(allocator: std.mem.Allocator, cmdline: [:0]WCHAR) ![:0]WCHA
             defer allocator.free(unix_path);
             for (0..(next - p)) |i| unix_path[i] = @truncate(cmdline[p + i]);
 
-            if (vodkaGetDosFileName(unix_path.ptr)) |dos_ptr| {
+            if (shochuGetDosFileName(unix_path.ptr)) |dos_ptr| {
                 defer _ = HeapFree(GetProcessHeap(), 0, @ptrCast(dos_ptr));
                 const dos = std.mem.span(dos_ptr);
                 var out: std.ArrayList(WCHAR) = .empty;
@@ -556,7 +556,7 @@ fn runProcess(allocator: std.mem.Allocator, should_await: *bool, game_process: b
             if (mb_len > 0) {
                 const scratch_a = allocator.alloc(u8, @intCast(mb_len)) catch return INVALID_HANDLE_VALUE;
                 if (WideCharToMultiByte(CP_UNIXCP, 0, argv0_w.ptr, -1, scratch_a.ptr, mb_len, null, null) > 0) {
-                    if (vodkaGetDosFileName(@ptrCast(scratch_a.ptr))) |dos_ptr| {
+                    if (shochuGetDosFileName(@ptrCast(scratch_a.ptr))) |dos_ptr| {
                         _ = CoInitialize(null);
                         var sfi: SHFILEINFOW = .{};
                         const console = SHGetFileInfoW(dos_ptr, 0, &sfi, @sizeOf(SHFILEINFOW), SHGFI_EXETYPE);
@@ -695,7 +695,7 @@ fn steamCommandHandler(allocator: std.mem.Allocator, args: []const [:0]const u8)
     }
 
     const ntdll = GetModuleHandleW(L("ntdll")) orelse return false;
-    const spawn_ptr = GetProcAddress(ntdll, "vodka_unix_spawnvp") orelse return false;
+    const spawn_ptr = GetProcAddress(ntdll, "shochu_unix_spawnvp") orelse return false;
     const unix_spawnvp: UnixSpawnFn = @ptrCast(@alignCast(spawn_ptr));
 
     var unix_argv = allocator.allocSentinel(?[*:0]const u8, args.len, null) catch return false;
@@ -819,7 +819,7 @@ fn isPtraced() bool {
     return pid != 0;
 }
 
-fn setVodkaSystemProcess(wait_handle: *HANDLE) void {
+fn setShochuSystemProcess(wait_handle: *HANDLE) void {
     const NtSetInfoFn = *const fn (HANDLE, ULONG, LPVOID, ULONG) callconv(.winapi) NTSTATUS;
     const ntdll = GetModuleHandleW(L("ntdll")) orelse return;
     const set_info: NtSetInfoFn = @ptrCast(@alignCast(GetProcAddress(ntdll, "NtSetInformationProcess") orelse return));
@@ -879,7 +879,7 @@ pub fn main(init: std.process.Init) !u8 {
     }
 
     if (game_process) {
-        setVodkaSystemProcess(&wait_handle);
+        setShochuSystemProcess(&wait_handle);
     }
 
     if (wait_handle != INVALID_HANDLE_VALUE) {

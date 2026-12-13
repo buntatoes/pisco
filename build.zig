@@ -257,7 +257,7 @@ pub fn build(b: *std.Build) void {
         b.installArtifact(ptna_exe);
     }
 
-    // 8. make_openxr — Pure-Zig OpenXR header & thunk generator (replaces vodkaopenxr/make_openxr)
+    // 8. make_openxr — Pure-Zig OpenXR header & thunk generator (replaces shochuopenxr/make_openxr)
     const make_openxr_mod = b.createModule(.{
         .root_source_file = b.path("zig/src/generators/make_openxr.zig"),
         .target = target,

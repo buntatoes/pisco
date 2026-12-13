@@ -41,7 +41,7 @@ pub const StackComponent = struct {
 
 /// Authoritative Pisco stack build graph managed by Cask.
 pub const stack_manifest = [_]StackComponent{
-    .{ .name = "vodka", .kind = .pure_zig, .replaces = "wine" },
+    .{ .name = "shochu", .kind = .pure_zig, .replaces = "wine" },
     .{ .name = "bitters", .kind = .pure_zig, .replaces = "dxvk,vkd3d-proton,vulkan-headers,spirv-headers" },
     .{ .name = "tonic", .kind = .d_betterc, .replaces = "espeak-ng,onnxruntime" },
     .{ .name = "coupe", .kind = .v_c_abi, .replaces = "graphene" },

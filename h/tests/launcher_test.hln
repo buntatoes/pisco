@@ -67,16 +67,16 @@ def test_gstreamer_plugin_path_precedence_and_opt_out() -> Void
   t.assert_eq_str(got_opt_out, base, "gst path opt-out")
 end
 
-def test_build_vodka_dll_path_and_overrides() -> Void
+def test_build_shochu_dll_path_and_overrides() -> Void
   t.assert_eq_str(
-    launcher.build_vodka_dll_path("/opt/pisco/files/lib/", true, ""),
-    "/opt/pisco/files/lib/vodka/bitters:/opt/pisco/files/lib/vodka/tonic:/opt/pisco/files/lib/vodka",
+    launcher.build_shochu_dll_path("/opt/pisco/files/lib/", true, ""),
+    "/opt/pisco/files/lib/shochu/bitters:/opt/pisco/files/lib/shochu/tonic:/opt/pisco/files/lib/shochu",
     "bitters dllpath"
   )
   t.assert_eq_str(
-    launcher.build_vodka_dll_path("/opt/pisco/files/lib/", false, ""),
-    "/opt/pisco/files/lib/vodka/tonic:/opt/pisco/files/lib/vodka",
-    "vodkagfx dllpath"
+    launcher.build_shochu_dll_path("/opt/pisco/files/lib/", false, ""),
+    "/opt/pisco/files/lib/shochu/tonic:/opt/pisco/files/lib/shochu",
+    "shochugfx dllpath"
   )
 
   ov = StrMap.new()
@@ -138,11 +138,11 @@ def test_update_builtin_libs_replaces_foreign_wine_and_preserves_native() -> Voi
   tmp = tmp_opt
   defer fs.remove_all(tmp)
 
-  vodka_win64 = path.join(tmp, "files/lib/vodka/x86_64-windows")
+  shochu_win64 = path.join(tmp, "files/lib/shochu/x86_64-windows")
   def_sys32 = path.join(tmp, "files/share/default_pfx/drive_c/windows/system32")
   pfx_dir = path.join(tmp, "compat/pfx") + "/"
   pfx_sys32 = path.join(pfx_dir, "drive_c/windows/system32")
-  _ = fs.mkdir_all(vodka_win64)
+  _ = fs.mkdir_all(shochu_win64)
   _ = fs.mkdir_all(def_sys32)
   _ = fs.mkdir_all(pfx_sys32)
 
@@ -150,8 +150,8 @@ def test_update_builtin_libs_replaces_foreign_wine_and_preserves_native() -> Voi
   i: Usize = 0
   while i < names.len
     nm = names[i]
-    real_path = path.join(vodka_win64, nm)
-    _ = fs.write_file(real_path, "MZ-vodka-" + nm)
+    real_path = path.join(shochu_win64, nm)
+    _ = fs.write_file(real_path, "MZ-shochu-" + nm)
     _ = fs.symlink(real_path, path.join(def_sys32, nm))
     i += 1
   end
@@ -167,7 +167,7 @@ def test_update_builtin_libs_replaces_foreign_wine_and_preserves_native() -> Voi
   c = CompatData.new(path.join(tmp, "compat"))
   c.update_builtin_libs(p, "")
 
-  t.assert(pe.is_vodka_builtin_dll(path.join(pfx_sys32, "ntdll.dll")), "foreign Wine ntdll replaced")
-  t.assert(pe.is_vodka_builtin_dll(path.join(pfx_sys32, "advapi32.dll")), "foreign Wine advapi32 symlink replaced")
-  t.assert(!pe.is_vodka_builtin_dll(path.join(pfx_sys32, "vcruntime140.dll")), "genuine native vcruntime140 preserved")
+  t.assert(pe.is_shochu_builtin_dll(path.join(pfx_sys32, "ntdll.dll")), "foreign Wine ntdll replaced")
+  t.assert(pe.is_shochu_builtin_dll(path.join(pfx_sys32, "advapi32.dll")), "foreign Wine advapi32 symlink replaced")
+  t.assert(!pe.is_shochu_builtin_dll(path.join(pfx_sys32, "vcruntime140.dll")), "genuine native vcruntime140 preserved")
 end

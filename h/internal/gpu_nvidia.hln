@@ -81,7 +81,7 @@ def parse_nvidia_icd_library_path(json_text: String) -> String
   end
 end
 
-def find_nvidia_vodka_dll_dir_from_icd_files(icd_paths: Array[String], lib_search_dirs: Array[String]) -> String
+def find_nvidia_shochu_dll_dir_from_icd_files(icd_paths: Array[String], lib_search_dirs: Array[String]) -> String
   i: Usize = 0
   while i < icd_paths.len
     raw = fs.read_file(icd_paths[i])
@@ -106,7 +106,7 @@ def find_nvidia_vodka_dll_dir_from_icd_files(icd_paths: Array[String], lib_searc
   ""
 end
 
-def find_nvidia_vodka_dll_dir_in_dirs(candidate_dirs: Array[String]) -> String
+def find_nvidia_shochu_dll_dir_in_dirs(candidate_dirs: Array[String]) -> String
   i: Usize = 0
   while i < candidate_dirs.len
     d = candidate_dirs[i]
@@ -118,7 +118,7 @@ def find_nvidia_vodka_dll_dir_in_dirs(candidate_dirs: Array[String]) -> String
   ""
 end
 
-def find_nvidia_vodka_dll_dir_for_distro(dinfo: Info) -> String
+def find_nvidia_shochu_dll_dir_for_distro(dinfo: Info) -> String
   lib_dirs = Array[String].new()
   d64 = dinfo.lib64_dirs()
   i: Usize = 0
@@ -159,17 +159,17 @@ def find_nvidia_vodka_dll_dir_for_distro(dinfo: Info) -> String
     distro_icds.push(path.join(icd_dirs[ii], "nvidia_icd.json"))
     ii += 1
   end
-  f1 = find_nvidia_vodka_dll_dir_from_icd_files(distro_icds, lib_dirs)
+  f1 = find_nvidia_shochu_dll_dir_from_icd_files(distro_icds, lib_dirs)
   if f1.len > 0
     return f1
   end
-  f2 = find_nvidia_vodka_dll_dir_from_icd_files(distro.all_nvidia_icd_paths(), lib_dirs)
+  f2 = find_nvidia_shochu_dll_dir_from_icd_files(distro.all_nvidia_icd_paths(), lib_dirs)
   if f2.len > 0
     return f2
   end
-  f3 = find_nvidia_vodka_dll_dir_in_dirs(dinfo.nvidia_wine_dirs())
+  f3 = find_nvidia_shochu_dll_dir_in_dirs(dinfo.nvidia_wine_dirs())
   if f3.len > 0
     return f3
   end
-  find_nvidia_vodka_dll_dir_in_dirs(distro.all_nvidia_wine_dirs())
+  find_nvidia_shochu_dll_dir_in_dirs(distro.all_nvidia_wine_dirs())
 end

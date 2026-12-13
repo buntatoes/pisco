@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: BSD-3-Clause
 # Copyright (c) 2026 buntatoes
 #
-# Safe disk usage auditor and cleanup utility for the Pisco / Vodka / Bitters stack.
+# Safe disk usage auditor and cleanup utility for the Pisco / Shochu / Bitters stack.
 #
 # Defaults to dry-run (read-only audit). Pass --apply to delete selected
 # regenerable caches, temp artifacts, and stale logs. Never touches git source
@@ -212,8 +212,8 @@ def collect_targets(
 ) -> Array[CleanItem]
   c = Collector.new()
 
-  # 1. Pisco / Vodka / Bitters temp artifacts in /tmp
-  tmp_pats = ["pisco-*", "pisco_*", "vodka-*", "vodka_*", "bitters-*", "bitters_*", "pisco_test_*"]
+  # 1. Pisco / Shochu / Bitters temp artifacts in /tmp
+  tmp_pats = ["pisco-*", "pisco_*", "shochu-*", "shochu_*", "bitters-*", "bitters_*", "pisco_test_*"]
   ti: Usize = 0
   while ti < tmp_pats.len
     c.add_glob("tmp", "/tmp", tmp_pats[ti], false)
@@ -221,7 +221,7 @@ def collect_targets(
   end
 
   # 2. Per-repo regenerable Zig caches (.zig-cache) and optional build outputs
-  repo_names = ["pisco", "vodka", "bitters", "tonic", "coupe", "potato", "tumbler"]
+  repo_names = ["pisco", "shochu", "bitters", "tonic", "coupe", "potato", "tumbler"]
   ri: Usize = 0
   while ri < repo_names.len
     rdir = path.join(projects_dir, repo_names[ri])

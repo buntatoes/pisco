@@ -1,5 +1,5 @@
-Copyright (c) 2026, buntatoes (Pisco H and Zig components including inlined Campari/Cask/Decant, Vodka runtime, Bitters graphics layer, Tonic speech engine, Coupe SIMD math library, Potato XR loader and bridge, and Tumbler AV1 decoder — BSD 3-Clause License, see LICENSE.BSD-3-Clause)
-Copyright (c) 2026, buntatoes (Pisco, Vodka, Bitters, Tonic, Coupe, Potato, and Tumbler names, wordmarks, and logos — All rights reserved)
+Copyright (c) 2026, buntatoes (Pisco H and Zig components including inlined Campari/Cask/Decant, Shochu runtime, Bitters graphics layer, Tonic speech engine, Coupe SIMD math library, Potato XR loader and bridge, and Tumbler AV1 decoder — BSD 3-Clause License, see LICENSE.BSD-3-Clause)
+Copyright (c) 2026, buntatoes (Pisco, Shochu, Bitters, Tonic, Coupe, Potato, and Tumbler names, wordmarks, and logos — All rights reserved)
 Copyright (c) 2018-2022, Valve Corporation (Upstream Proton components — BSD 3-Clause License, see LICENSE.proton)
 All rights reserved.
 
@@ -7,8 +7,8 @@ Redistribution and use of Pisco in source and binary forms is governed
 by a variety of licenses.
 
 Refer to LICENSE.BSD-3-Clause for Pisco's original H and Zig components
-(h/, build.zig, and zig/src/), Vodka's standalone runtime source
-(Vodka/ submodule, see Vodka/LICENSE), Bitters' standalone Direct3D/DXGI
+(h/, build.zig, and zig/src/), Shochu's standalone runtime source
+(Shochu/ submodule, see Shochu/LICENSE), Bitters' standalone Direct3D/DXGI
 to Vulkan layer (bitters/ submodule, see bitters/LICENSE), Tonic's
 standalone SAPI 5 speech engine (tonic/ submodule, see tonic/LICENSE),
 Coupe's standalone SIMD math library (coupe/ submodule, see coupe/LICENSE),
@@ -18,7 +18,7 @@ see tumbler/LICENSE and tumbler/PATENTS.AV1).
 
 Refer to LICENSE.proton for the upstream top-level Proton components.
 
-The Pisco, Vodka, Bitters, Tonic, Coupe, Potato, and Tumbler names,
+The Pisco, Shochu, Bitters, Tonic, Coupe, Potato, and Tumbler names,
 wordmarks, and logos are Copyright (c) 2026 buntatoes, All rights
 reserved; the BSD 3-Clause License does not grant permission to use them
 except as required for reasonable and customary attribution.

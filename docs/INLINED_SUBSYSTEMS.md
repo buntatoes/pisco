@@ -12,7 +12,7 @@
 
 | Repo | Language | Replaces | Scope |
 | :--- | :--- | :--- | :--- |
-| **[Vodka](https://github.com/buntatoes/vodka)** | Zig / Asm | Wine | NT/Win32 runtime, PE loader, X11/Wayland, audio, `game_fixes.zig` |
+| **[Shochu](https://github.com/buntatoes/shochu)** | Zig / Asm | Wine | NT/Win32 runtime, PE loader, X11/Wayland, audio, `game_fixes.zig` |
 | **[Bitters](https://github.com/buntatoes/bitters)** | Zig | DXVK / vkd3d-proton | D3D8–12 & DXGI -> Vulkan 1.4 + SPIR-V 1.6 shader compilers, `game_fixes.zig` |
 | **[Tonic](https://github.com/buntatoes/tonic)** | D (`-betterC`) | `espeak-ng`, `onnxruntime` | Klatt formant TTS, MFCC/DTW ASR, `sapi.dll`, `game_fixes.d` |
 | **[Coupe](https://github.com/buntatoes/coupe)** | V | `graphene` | 2D/3D/4D math & geometry library (`libgraphene-1.0` C-ABI drop-in) |

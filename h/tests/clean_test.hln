@@ -78,7 +78,7 @@ def test_collect_targets_optional_flags_and_sort() -> Void
 
   proj = path.join(tmp, "Projects")
   home = path.join(tmp, "home")
-  zig_out = path.join(path.join(proj, "vodka"), "zig-out")
+  zig_out = path.join(path.join(proj, "shochu"), "zig-out")
   v_cache = path.join(path.join(home, ".cache"), "v")
   steam_logs = path.join(path.join(path.join(path.join(home, ".local"), "share"), "Steam"), "logs")
   t.assert(fs.mkdir_all(zig_out), "mkdir zig_out")

@@ -90,7 +90,7 @@ help:
 	@echo "  proton - Build Pisco dist tree"
 	@echo ""
 	@echo "  The following targets are development targets only useful after building Pisco."
-	@echo "  module - Rebuild a single Vodka module and copy into $(BUILD_ROOT)/<module>/."
+	@echo "  module - Rebuild a single Shochu module and copy into $(BUILD_ROOT)/<module>/."
 	@echo "           Specify module variable: make module=kernel32 module"
 	@echo "  bitters - Rebuild Bitters and copy it into $(BUILD_ROOT)/."
 	@echo "  tonic - Rebuild Tonic and copy it into $(BUILD_ROOT)/."
@@ -152,43 +152,43 @@ deploy: configure
 	cp -Rf $(BUILD_DIR)/deploy/* $(BUILD_ROOT)/$(DEPLOY_DIR)-deploy && \
 	echo "Pisco deployed to $(BUILD_ROOT)/$(DEPLOY_DIR)-deploy"
 
-module: | $(BUILD_ROOT)/$(module)/lib/vodka/i386-windows
-module: | $(BUILD_ROOT)/$(module)/lib/vodka/i386-unix
-module: | $(BUILD_ROOT)/$(module)/lib/vodka/x86_64-windows
-module: | $(BUILD_ROOT)/$(module)/lib/vodka/x86_64-unix
+module: | $(BUILD_ROOT)/$(module)/lib/shochu/i386-windows
+module: | $(BUILD_ROOT)/$(module)/lib/shochu/i386-unix
+module: | $(BUILD_ROOT)/$(module)/lib/shochu/x86_64-windows
+module: | $(BUILD_ROOT)/$(module)/lib/shochu/x86_64-unix
 module: configure
 	$(MAKE) $(MFLAGS) $(MAKEOVERRIDES) -C $(BUILD_DIR)/ $(UNSTRIPPED) module=$(module) module && \
-	cp -f $(BUILD_DIR)/obj-vodka-i386/dlls/$(module)/i386-windows/$(MODULE_PEFILE) $(BUILD_ROOT)/$(module)/lib/vodka/i386-windows/ && \
-	cp -f $(BUILD_DIR)/obj-vodka-x86_64/dlls/$(module)/x86_64-windows/$(MODULE_PEFILE) $(BUILD_ROOT)/$(module)/lib/vodka/x86_64-windows/ && \
-	if [ -e $(BUILD_DIR)/obj-vodka-i386/dlls/$(module)/$(MODULE_PEFILE).so ]; then \
-		cp -f $(BUILD_DIR)/obj-vodka-i386/dlls/$(module)/$(MODULE_PEFILE).so $(BUILD_ROOT)/$(module)/lib/vodka/i386-unix/ && \
-		cp -f $(BUILD_DIR)/obj-vodka-x86_64/dlls/$(module)/$(MODULE_PEFILE).so $(BUILD_ROOT)/$(module)/lib/vodka/x86_64-unix/; \
+	cp -f $(BUILD_DIR)/obj-shochu-i386/dlls/$(module)/i386-windows/$(MODULE_PEFILE) $(BUILD_ROOT)/$(module)/lib/shochu/i386-windows/ && \
+	cp -f $(BUILD_DIR)/obj-shochu-x86_64/dlls/$(module)/x86_64-windows/$(MODULE_PEFILE) $(BUILD_ROOT)/$(module)/lib/shochu/x86_64-windows/ && \
+	if [ -e $(BUILD_DIR)/obj-shochu-i386/dlls/$(module)/$(MODULE_PEFILE).so ]; then \
+		cp -f $(BUILD_DIR)/obj-shochu-i386/dlls/$(module)/$(MODULE_PEFILE).so $(BUILD_ROOT)/$(module)/lib/shochu/i386-unix/ && \
+		cp -f $(BUILD_DIR)/obj-shochu-x86_64/dlls/$(module)/$(MODULE_PEFILE).so $(BUILD_ROOT)/$(module)/lib/shochu/x86_64-unix/; \
 	fi
-	if [ -e $(BUILD_DIR)/obj-vodka-i386/dlls/$(module)/$(MODULE_SOFILE) ]; then \
-		cp -f $(BUILD_DIR)/obj-vodka-i386/dlls/$(module)/$(MODULE_SOFILE) $(BUILD_ROOT)/$(module)/lib/vodka/i386-unix/ && \
-		cp -f $(BUILD_DIR)/obj-vodka-x86_64/dlls/$(module)/$(MODULE_SOFILE) $(BUILD_ROOT)/$(module)/lib/vodka/x86_64-unix/; \
+	if [ -e $(BUILD_DIR)/obj-shochu-i386/dlls/$(module)/$(MODULE_SOFILE) ]; then \
+		cp -f $(BUILD_DIR)/obj-shochu-i386/dlls/$(module)/$(MODULE_SOFILE) $(BUILD_ROOT)/$(module)/lib/shochu/i386-unix/ && \
+		cp -f $(BUILD_DIR)/obj-shochu-x86_64/dlls/$(module)/$(MODULE_SOFILE) $(BUILD_ROOT)/$(module)/lib/shochu/x86_64-unix/; \
 	fi
 
 any $(CONTAINERGOALS): configure
 	$(MAKE) $(MFLAGS) $(MAKEOVERRIDES) -C $(BUILD_DIR)/ $(UNSTRIPPED) $(CONTAINERGOALS)
 
-bitters: | $(BUILD_ROOT)/bitters/lib/vodka/bitters
+bitters: | $(BUILD_ROOT)/bitters/lib/shochu/bitters
 bitters: any
-	cp -rf $(BUILD_DIR)/dist/files/lib/vodka/bitters/* $(BUILD_ROOT)/bitters/lib/vodka/bitters/
+	cp -rf $(BUILD_DIR)/dist/files/lib/shochu/bitters/* $(BUILD_ROOT)/bitters/lib/shochu/bitters/
 
-tonic: | $(BUILD_ROOT)/tonic/lib/vodka/tonic
+tonic: | $(BUILD_ROOT)/tonic/lib/shochu/tonic
 tonic: any
-	cp -rf $(BUILD_DIR)/dist/files/lib/vodka/tonic/* $(BUILD_ROOT)/tonic/lib/vodka/tonic/
+	cp -rf $(BUILD_DIR)/dist/files/lib/shochu/tonic/* $(BUILD_ROOT)/tonic/lib/shochu/tonic/
 
-battleye: | $(BUILD_ROOT)/battleye/v1/lib/vodka/i386-windows
-battleye: | $(BUILD_ROOT)/battleye/v1/lib/vodka/i386-unix
-battleye: | $(BUILD_ROOT)/battleye/v1/lib/vodka/x86_64-windows
-battleye: | $(BUILD_ROOT)/battleye/v1/lib/vodka/x86_64-unix
+battleye: | $(BUILD_ROOT)/battleye/v1/lib/shochu/i386-windows
+battleye: | $(BUILD_ROOT)/battleye/v1/lib/shochu/i386-unix
+battleye: | $(BUILD_ROOT)/battleye/v1/lib/shochu/x86_64-windows
+battleye: | $(BUILD_ROOT)/battleye/v1/lib/shochu/x86_64-unix
 battleye: any
-	cp -f $(BUILD_DIR)/dist-battleye/v1/lib/vodka/i386-windows/beclient.dll $(BUILD_ROOT)/battleye/v1/lib/vodka/i386-windows/ && \
-	cp -f $(BUILD_DIR)/dist-battleye/v1/lib/vodka/i386-unix/beclient.dll.so $(BUILD_ROOT)/battleye/v1/lib/vodka/i386-unix/ && \
-	cp -f $(BUILD_DIR)/dist-battleye/v1/lib/vodka/x86_64-windows/beclient_x64.dll $(BUILD_ROOT)/battleye/v1/lib/vodka/x86_64-windows/ && \
-	cp -f $(BUILD_DIR)/dist-battleye/v1/lib/vodka/x86_64-unix/beclient_x64.dll.so $(BUILD_ROOT)/battleye/v1/lib/vodka/x86_64-unix/
+	cp -f $(BUILD_DIR)/dist-battleye/v1/lib/shochu/i386-windows/beclient.dll $(BUILD_ROOT)/battleye/v1/lib/shochu/i386-windows/ && \
+	cp -f $(BUILD_DIR)/dist-battleye/v1/lib/shochu/i386-unix/beclient.dll.so $(BUILD_ROOT)/battleye/v1/lib/shochu/i386-unix/ && \
+	cp -f $(BUILD_DIR)/dist-battleye/v1/lib/shochu/x86_64-windows/beclient_x64.dll $(BUILD_ROOT)/battleye/v1/lib/shochu/x86_64-windows/ && \
+	cp -f $(BUILD_DIR)/dist-battleye/v1/lib/shochu/x86_64-unix/beclient_x64.dll.so $(BUILD_ROOT)/battleye/v1/lib/shochu/x86_64-unix/
 
 $(BUILD_ROOT)/%:
 	mkdir -p $@

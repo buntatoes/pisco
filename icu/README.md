@@ -35,5 +35,5 @@ Compilation
 
 The DLLs export C++ symbols which means the build currently requires either MSVC
 or clang on Windows. Because of that, pre-built versions redistributed by The
-Unicode Consortium are temporarily used here until Vodka's planned pure-Zig
+Unicode Consortium are temporarily used here until Shochu's planned pure-Zig
 **Pumpkin** Unicode/ICU subsystem replaces them.

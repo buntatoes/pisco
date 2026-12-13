@@ -13,7 +13,7 @@ about: Suggest an idea for this project
 
 ## Description <!-- What do you want to be added? -->
 
-## Justification [optional] <!-- Why should this live in Pisco rather than Vodka, Bitters, or Tonic? -->
+## Justification [optional] <!-- Why should this live in Pisco rather than Shochu, Bitters, or Tonic? -->
 
 ## Risks [optional]
 

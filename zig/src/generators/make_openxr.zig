@@ -1,11 +1,11 @@
 // SPDX-License-Identifier: BSD-3-Clause
 // Copyright (c) 2026 buntatoes
 
-//! Pure-Zig OpenXR thunk and header generator for Pisco (`vodkaopenxr`).
+//! Pure-Zig OpenXR thunk and header generator for Pisco (`shochuopenxr`).
 //!
 //! Parses Khronos OpenXR `xr.xml` and generates:
-//!   - `vodkaopenxr.h`
-//!   - `vodkaopenxr.json`
+//!   - `shochuopenxr.h`
+//!   - `shochuopenxr.json`
 //!   - `openxr_thunks.h`
 //!   - `openxr_thunks.c`
 //!   - `loader_thunks.h`
@@ -18,12 +18,12 @@ const xml = @import("xml.zig");
 
 pub const XR_XML_VERSION = "1.1.63";
 
-const VODKA_OPENXR_H = "vodkaopenxr.h";
-const VODKA_OPENXR_JSON = "vodkaopenxr.json";
-const VODKA_OPENXR_THUNKS_C = "openxr_thunks.c";
-const VODKA_OPENXR_THUNKS_H = "openxr_thunks.h";
-const VODKA_OPENXR_LOADER_THUNKS_C = "loader_thunks.c";
-const VODKA_OPENXR_LOADER_THUNKS_H = "loader_thunks.h";
+const SHOCHU_OPENXR_H = "shochuopenxr.h";
+const SHOCHU_OPENXR_JSON = "shochuopenxr.json";
+const SHOCHU_OPENXR_THUNKS_C = "openxr_thunks.c";
+const SHOCHU_OPENXR_THUNKS_H = "openxr_thunks.h";
+const SHOCHU_OPENXR_LOADER_THUNKS_C = "loader_thunks.c";
+const SHOCHU_OPENXR_LOADER_THUNKS_H = "loader_thunks.h";
 
 const EXT_BASE: i128 = 1000000000;
 const EXT_BLOCK_SIZE: i128 = 1000;
@@ -529,7 +529,7 @@ const Variable = struct {
             const bt = self.resolveType(reg).?.data.flags.base_type orelse "";
             if (std.mem.eql(u8, bt, "XrFlags64")) {
                 self.format_str = "0x%s";
-                self.format_conv = "vodka_dbgstr_longlong({0})";
+                self.format_conv = "shochu_dbgstr_longlong({0})";
             } else {
                 self.format_str = "%#x";
             }
@@ -540,7 +540,7 @@ const Variable = struct {
                 self.format_str = "%p";
             } else {
                 self.format_str = "0x%s";
-                self.format_conv = "vodka_dbgstr_longlong(uint64_from_xr_handle({0}))";
+                self.format_conv = "shochu_dbgstr_longlong(uint64_from_xr_handle({0}))";
             }
         } else if (std.mem.eql(u8, self.type_name, "float")) {
             self.format_str = "%f";
@@ -552,7 +552,7 @@ const Variable = struct {
             self.format_str = "%u";
         } else if (std.mem.eql(u8, self.type_name, "size_t")) {
             self.format_str = "0x%s";
-            self.format_conv = "vodka_dbgstr_longlong({0})";
+            self.format_conv = "shochu_dbgstr_longlong({0})";
         } else if (sliceContains(&.{ "uint16_t", "uint32_t", "XrBool32" }, self.type_name)) {
             self.format_str = "%u";
         } else if (sliceContains(&.{
@@ -568,7 +568,7 @@ const Variable = struct {
             "XrCameraImageIdBD",
         }, self.type_name)) {
             self.format_str = "0x%s";
-            self.format_conv = "vodka_dbgstr_longlong({0})";
+            self.format_conv = "shochu_dbgstr_longlong({0})";
         } else if (sliceContains(&.{ "HANDLE", "VkInstance" }, self.type_name)) {
             self.format_str = "%p";
         } else if (std.mem.eql(u8, self.type_name, "XrVector2f")) {
@@ -639,7 +639,7 @@ const Variable = struct {
                 if (suffix.len > 0) {
                     try out.print(allocator, " DECLSPEC_ALIGN(8) {s}", .{self.name});
                 } else {
-                    try out.print(allocator, " VODKA_XR_ALIGN(8) {s}", .{self.name});
+                    try out.print(allocator, " SHOCHU_XR_ALIGN(8) {s}", .{self.name});
                 }
             } else {
                 try out.print(allocator, " {s}", .{self.name});
@@ -666,13 +666,13 @@ const HandleData = struct {
 
     fn hostHandleAlloc(self: *const HandleData, allocator: std.mem.Allocator, var_name: []const u8) !?[]u8 {
         if (std.mem.eql(u8, self.name, "XrInstance")) {
-            return try std.fmt.allocPrint(allocator, "vodka_instance_from_handle({s})->host_instance", .{var_name});
+            return try std.fmt.allocPrint(allocator, "shochu_instance_from_handle({s})->host_instance", .{var_name});
         }
         if (std.mem.eql(u8, self.name, "XrSession")) {
-            return try std.fmt.allocPrint(allocator, "vodka_session_from_handle({s})->host_session", .{var_name});
+            return try std.fmt.allocPrint(allocator, "shochu_session_from_handle({s})->host_session", .{var_name});
         }
         if (std.mem.eql(u8, self.name, "XrSwapchain")) {
-            return try std.fmt.allocPrint(allocator, "vodka_swapchain_from_handle({s})->host_swapchain", .{var_name});
+            return try std.fmt.allocPrint(allocator, "shochu_swapchain_from_handle({s})->host_swapchain", .{var_name});
         }
         return null;
     }
@@ -2087,7 +2087,7 @@ const Registry = struct {
     }
 
     fn appendFuncWrapper(self: *const Registry, out: *std.ArrayList(u8), entry: *const TypeEntry, fd: *const FunctionData) !void {
-        try out.print(self.allocator, "{s} vodka_{s}(", .{ fd.ret_type, entry.name });
+        try out.print(self.allocator, "{s} shochu_{s}(", .{ fd.ret_type, entry.name });
         try self.appendFuncParams(out, fd.params.items);
         try out.appendSlice(self.allocator, ");\n");
     }
@@ -2221,7 +2221,7 @@ const Registry = struct {
                     }
                 }
             } else if (m.isGenericHandle()) {
-                try out.print(self.allocator, "{s}{s} = vodka_xr_unwrap_handle({s}{s}, {s}{s});\n", .{
+                try out.print(self.allocator, "{s}{s} = shochu_xr_unwrap_handle({s}{s}, {s}{s});\n", .{
                     output, m.name, input, m.object_type.?, input, m.name,
                 });
             } else {
@@ -2795,7 +2795,7 @@ const Registry = struct {
         if (unwrap != .none) {
             var uw_opt: ?[]u8 = null;
             if (p.object_type != null and std.mem.eql(u8, p.type_name, "uint64_t")) {
-                uw_opt = try std.fmt.allocPrint(self.allocator, "vodka_xr_unwrap_handle({s}{s}, {s}{s})", .{
+                uw_opt = try std.fmt.allocPrint(self.allocator, "shochu_xr_unwrap_handle({s}{s}, {s}{s})", .{
                     params_prefix, p.object_type.?, params_prefix, p.name,
                 });
             } else if (p.isHandle(self)) {
@@ -2899,7 +2899,7 @@ const Registry = struct {
             }
             try out.appendSlice(self.allocator, "    init_conversion_context(ctx);\n");
             if (deferred_op) |dop| {
-                try out.print(self.allocator, "    else\n        ctx = &vodka_deferred_operation_from_handle(params->{s})->ctx;\n", .{dop});
+                try out.print(self.allocator, "    else\n        ctx = &shochu_deferred_operation_from_handle(params->{s})->ctx;\n", .{dop});
             }
         }
 
@@ -2923,7 +2923,7 @@ const Registry = struct {
         }
 
         const func_prefix: []const u8 = if (sliceContains(&MANUAL_UNIX_THUNKS, func_entry.name))
-            "vodka_"
+            "shochu_"
         else if (sliceContains(&USER_DRIVER_FUNCS, func_entry.name))
             "xr_funcs->p_"
         else
@@ -3031,20 +3031,20 @@ const Registry = struct {
 
     // ---- Top-Level File Generators ----
 
-    fn generateVodkaOpenxrH(self: *Registry) ![]u8 {
+    fn generateShochuOpenxrH(self: *Registry) ![]u8 {
         var out: std.ArrayList(u8) = .empty;
         try self.appendCopyright(&out);
         try out.appendSlice(self.allocator,
-            \\#ifndef __VODKA_OPENXR_H
-            \\#define __VODKA_OPENXR_H
+            \\#ifndef __SHOCHU_OPENXR_H
+            \\#define __SHOCHU_OPENXR_H
             \\
             \\#include <windef.h>
             \\#include <stdint.h>
             \\
-            \\/* Define VODKA_XR_HOST to get 'host' headers. */
-            \\#ifdef VODKA_XR_HOST
+            \\/* Define SHOCHU_XR_HOST to get 'host' headers. */
+            \\#ifdef SHOCHU_XR_HOST
             \\#define XRAPI_CALL
-            \\#define VODKA_XR_ALIGN(x)
+            \\#define SHOCHU_XR_ALIGN(x)
             \\#endif
             \\
             \\#ifndef XRAPI_CALL
@@ -3055,8 +3055,8 @@ const Registry = struct {
             \\#define XRAPI_PTR XRAPI_CALL
             \\#endif
             \\
-            \\#ifndef VODKA_XR_ALIGN
-            \\#define VODKA_XR_ALIGN DECLSPEC_ALIGN
+            \\#ifndef SHOCHU_XR_ALIGN
+            \\#define SHOCHU_XR_ALIGN DECLSPEC_ALIGN
             \\#endif
             \\
             \\#if defined(__x86_64__) || defined(__aarch64__)
@@ -3155,7 +3155,7 @@ const Registry = struct {
             try self.appendFuncPrototype(&out, f, &f.data.function);
         }
         try out.appendSlice(self.allocator, "#endif /* XR_NO_PROTOTYPES */\n\n");
-        try out.appendSlice(self.allocator, "#endif /* __VODKA_OPENXR_H */\n");
+        try out.appendSlice(self.allocator, "#endif /* __SHOCHU_OPENXR_H */\n");
         return out.toOwnedSlice(self.allocator);
     }
 
@@ -3168,10 +3168,10 @@ const Registry = struct {
         const minor = ver_it.next() orelse "1";
 
         try out.print(self.allocator,
-            \\#ifndef __VODKA_OPENXR_THUNKS_H
-            \\#define __VODKA_OPENXR_THUNKS_H
+            \\#ifndef __SHOCHU_OPENXR_THUNKS_H
+            \\#define __SHOCHU_OPENXR_THUNKS_H
             \\
-            \\#define VODKA_XR_VERSION XR_API_VERSION_{s}_{s}
+            \\#define SHOCHU_XR_VERSION XR_API_VERSION_{s}_{s}
             \\
             \\/* Functions for which we have custom implementations outside of the thunks. */
             \\
@@ -3194,7 +3194,7 @@ const Registry = struct {
         try out.appendSlice(self.allocator,
             \\
             \\
-            \\#endif /* __VODKA_OPENXR_THUNKS_H */
+            \\#endif /* __SHOCHU_OPENXR_THUNKS_H */
             \\/* For use by xrInstance and children */
             \\struct openxr_instance_funcs
             \\{
@@ -3222,7 +3222,7 @@ const Registry = struct {
             \\
             \\#include "openxr_private.h"
             \\
-            \\VODKA_DEFAULT_DEBUG_CHANNEL(openxr);
+            \\SHOCHU_DEFAULT_DEBUG_CHANNEL(openxr);
             \\
             \\
         );
@@ -3294,7 +3294,7 @@ const Registry = struct {
         try out.appendSlice(self.allocator,
             \\};
             \\
-            \\BOOL vodka_xr_extension_supported(const char *name)
+            \\BOOL shochu_xr_extension_supported(const char *name)
             \\{
             \\    unsigned int i;
             \\    for (i = 0; i < ARRAY_SIZE(xr_extensions); i++)
@@ -3305,7 +3305,7 @@ const Registry = struct {
             \\    return FALSE;
             \\}
             \\
-            \\BOOL vodka_xr_is_type_wrapped(XrObjectType type)
+            \\BOOL shochu_xr_is_type_wrapped(XrObjectType type)
             \\{
             \\    return FALSE
         );
@@ -3322,7 +3322,7 @@ const Registry = struct {
             \\
             \\#ifdef _WIN64
             \\
-            \\const unixlib_entry_t vodka_unix_call_funcs[] =
+            \\const unixlib_entry_t shochu_unix_call_funcs[] =
             \\{
             \\    init_openxr,
             \\    is_available_instance_function_openxr,
@@ -3336,14 +3336,14 @@ const Registry = struct {
         }
         try out.appendSlice(self.allocator,
             \\};
-            \\C_ASSERT(ARRAYSIZE(vodka_unix_call_funcs) == unix_count);
+            \\C_ASSERT(ARRAYSIZE(shochu_unix_call_funcs) == unix_count);
             \\
             \\#endif /* _WIN64 */
             \\
             \\#ifdef _WIN64
-            \\const unixlib_entry_t vodka_unix_call_wow64_funcs[] =
+            \\const unixlib_entry_t shochu_unix_call_wow64_funcs[] =
             \\#else
-            \\const unixlib_entry_t vodka_unix_call_funcs[] =
+            \\const unixlib_entry_t shochu_unix_call_funcs[] =
             \\#endif
             \\{
             \\    wow64_init_openxr,
@@ -3357,7 +3357,7 @@ const Registry = struct {
         }
         try out.appendSlice(self.allocator,
             \\};
-            \\C_ASSERT(ARRAYSIZE(vodka_unix_call_funcs) == unix_count);
+            \\C_ASSERT(ARRAYSIZE(shochu_unix_call_funcs) == unix_count);
             \\
         );
         return out.toOwnedSlice(self.allocator);
@@ -3367,8 +3367,8 @@ const Registry = struct {
         var out: std.ArrayList(u8) = .empty;
         try self.appendCopyright(&out);
         try out.appendSlice(self.allocator,
-            \\#ifndef __VODKA_OPENXR_LOADER_THUNKS_H
-            \\#define __VODKA_OPENXR_LOADER_THUNKS_H
+            \\#ifndef __SHOCHU_OPENXR_LOADER_THUNKS_H
+            \\#define __SHOCHU_OPENXR_LOADER_THUNKS_H
             \\
             \\enum unix_call
             \\{
@@ -3398,7 +3398,7 @@ const Registry = struct {
             try out.appendSlice(self.allocator, "};\n\n");
         }
 
-        try out.appendSlice(self.allocator, "#endif /* __VODKA_OPENXR_LOADER_THUNKS_H */\n");
+        try out.appendSlice(self.allocator, "#endif /* __SHOCHU_OPENXR_LOADER_THUNKS_H */\n");
         return out.toOwnedSlice(self.allocator);
     }
 
@@ -3408,7 +3408,7 @@ const Registry = struct {
         try out.appendSlice(self.allocator,
             \\#include "openxr_loader.h"
             \\
-            \\VODKA_DEFAULT_DEBUG_CHANNEL(openxr);
+            \\SHOCHU_DEFAULT_DEBUG_CHANNEL(openxr);
             \\
             \\
         );
@@ -3442,7 +3442,7 @@ const Registry = struct {
         try out.appendSlice(self.allocator,
             \\};
             \\
-            \\void *vodka_xr_get_instance_proc_addr(const char *name)
+            \\void *shochu_xr_get_instance_proc_addr(const char *name)
             \\{
             \\    unsigned int i;
             \\    for (i = 0; i < ARRAY_SIZE(xr_instance_dispatch_table); i++)
@@ -3465,7 +3465,7 @@ const Registry = struct {
             \\{{
             \\    "file_format_version": "1.0.0",
             \\    "ICD": {{
-            \\        "library_path": ".\\vodkaopenxr.dll",
+            \\        "library_path": ".\\shochuopenxr.dll",
             \\        "api_version": "{s}"
             \\    }}
             \\}}
@@ -3484,12 +3484,12 @@ pub fn generateAll(allocator: std.mem.Allocator, xml_path: []const u8, out_dir: 
     fs_util.makedirs(allocator, out_dir);
 
     const files = [_]struct { name: []const u8, content: []u8 }{
-        .{ .name = VODKA_OPENXR_H, .content = try reg.generateVodkaOpenxrH() },
-        .{ .name = VODKA_OPENXR_THUNKS_H, .content = try reg.generateThunksH() },
-        .{ .name = VODKA_OPENXR_THUNKS_C, .content = try reg.generateThunksC() },
-        .{ .name = VODKA_OPENXR_LOADER_THUNKS_H, .content = try reg.generateLoaderThunksH() },
-        .{ .name = VODKA_OPENXR_LOADER_THUNKS_C, .content = try reg.generateLoaderThunksC() },
-        .{ .name = VODKA_OPENXR_JSON, .content = try Registry.generateOpenxrJson(allocator) },
+        .{ .name = SHOCHU_OPENXR_H, .content = try reg.generateShochuOpenxrH() },
+        .{ .name = SHOCHU_OPENXR_THUNKS_H, .content = try reg.generateThunksH() },
+        .{ .name = SHOCHU_OPENXR_THUNKS_C, .content = try reg.generateThunksC() },
+        .{ .name = SHOCHU_OPENXR_LOADER_THUNKS_H, .content = try reg.generateLoaderThunksH() },
+        .{ .name = SHOCHU_OPENXR_LOADER_THUNKS_C, .content = try reg.generateLoaderThunksC() },
+        .{ .name = SHOCHU_OPENXR_JSON, .content = try Registry.generateOpenxrJson(allocator) },
     };
 
     for (files) |f| {
@@ -3526,7 +3526,7 @@ pub fn main(init: std.process.Init) !u8 {
         if (std.mem.eql(u8, arg, "-h") or std.mem.eql(u8, arg, "--help")) {
             _ = fs_util.writeAllFd(1,
                 \\Usage: make_openxr [-v] [-x <xr.xml>] [-X <video.xml>] [-o <out_dir>]
-                \\Generates vodkaopenxr.h, vodkaopenxr.json, openxr_thunks.{h,c}, loader_thunks.{h,c}.
+                \\Generates shochuopenxr.h, shochuopenxr.json, openxr_thunks.{h,c}, loader_thunks.{h,c}.
                 \\
             ) catch {};
             return 0;
@@ -3629,12 +3629,12 @@ test "make_openxr generates valid outputs from synthetic xr.xml" {
     var reg = try Registry.init(alloc);
     try reg.parseXml(root);
 
-    const hdr = try reg.generateVodkaOpenxrH();
+    const hdr = try reg.generateShochuOpenxrH();
     try std.testing.expect(std.mem.indexOf(u8, hdr, "XR_DEFINE_HANDLE(XrInstance)") != null);
     try std.testing.expect(std.mem.indexOf(u8, hdr, "XR_STRUCTURE_TYPE_MAX_ENUM = 0x7fffffff") != null);
     try std.testing.expect(std.mem.indexOf(u8, hdr, "XrResult XRAPI_CALL xrDestroyInstance(XrInstance instance);") != null);
 
     const tc = try reg.generateThunksC();
-    try std.testing.expect(std.mem.indexOf(u8, tc, "vodka_instance_from_handle(params->instance)->host_instance") != null);
+    try std.testing.expect(std.mem.indexOf(u8, tc, "shochu_instance_from_handle(params->instance)->host_instance") != null);
     try std.testing.expect(std.mem.indexOf(u8, tc, "type == XR_OBJECT_TYPE_INSTANCE") != null);
 }

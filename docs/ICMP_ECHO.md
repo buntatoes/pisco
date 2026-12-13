@@ -1,6 +1,6 @@
 # ICMP ECHO (Ping)
 
-Pisco / Vodka supports ICMP ECHO via RAW sockets (requires privileges) or unprivileged DGRAM ICMP sockets.
+Pisco / Shochu supports ICMP ECHO via RAW sockets (requires privileges) or unprivileged DGRAM ICMP sockets.
 
 Enable DGRAM ICMP sockets until reboot:
 

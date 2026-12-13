@@ -156,7 +156,7 @@ def runtime_name_rank(name: String) -> U32?
 end
 
 def find_runtime_dll_subdir(root: String) -> String
-  cands = ["files/lib/wine", "files/lib64/wine", "files/lib/vodka"]
+  cands = ["files/lib/wine", "files/lib64/wine", "files/lib/shochu"]
   i: Usize = 0
   while i < cands.len
     full = path.join(root, cands[i])

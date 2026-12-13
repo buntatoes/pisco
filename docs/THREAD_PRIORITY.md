@@ -1,6 +1,6 @@
 # Thread Priorities
 
-Pisco / Vodka maps Windows thread priority levels to Linux `setpriority(2)` niceness. Most default Linux setups disallow raising thread priority without a limits entry.
+Pisco / Shochu maps Windows thread priority levels to Linux `setpriority(2)` niceness. Most default Linux setups disallow raising thread priority without a limits entry.
 
 Add a minimum nice floor (e.g. `-15`, range `[-20, 0]`) in `/etc/security/limits.conf` or `/etc/security/limits.d/99-pisco-nice.conf`:
 

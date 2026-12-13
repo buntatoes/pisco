@@ -34,7 +34,7 @@ pub const tonic_dlls = [_][]const u8{
 const filter_keys = [_][]const u8{
     "Software\\\\Microsoft\\\\Windows\\\\CurrentVersion\\\\Fonts",
     "Software\\\\Microsoft\\\\Windows NT\\\\CurrentVersion\\\\Fonts",
-    "Software\\\\Vodka\\\\Fonts\\\\External Fonts",
+    "Software\\\\Shochu\\\\Fonts\\\\External Fonts",
 };
 
 fn isSkippedDll(name: []const u8) bool {
@@ -77,12 +77,12 @@ fn setupDllSymlinksWalk(allocator: std.mem.Allocator, dir: []const u8, dist_dir:
         }
         if (isSkippedDll(name)) continue;
         if (!fs_util.isRegularFile(allocator, full)) continue;
-        if (!pe.isVodkaBuiltinDll(allocator, full)) continue;
+        if (!pe.isShochuBuiltinDll(allocator, full)) continue;
 
         const bitness = pe.dllBitness(allocator, full);
         const sublib: []const u8 = switch (bitness) {
-            32 => "lib/vodka/i386-windows",
-            64 => if (arm64) "lib/vodka/aarch64-windows" else "lib/vodka/x86_64-windows",
+            32 => "lib/shochu/i386-windows",
+            64 => if (arm64) "lib/shochu/aarch64-windows" else "lib/shochu/x86_64-windows",
             else => continue,
         };
 
@@ -96,8 +96,8 @@ fn setupDllSymlinksWalk(allocator: std.mem.Allocator, dir: []const u8, dist_dir:
     }
 }
 
-pub fn buildVodkaDllPath(allocator: std.mem.Allocator, libdir: []const u8) ![]u8 {
-    return std.fmt.allocPrint(allocator, "{s}vodka/bitters:{s}vodka/tonic:{s}vodka", .{ libdir, libdir, libdir });
+pub fn buildShochuDllPath(allocator: std.mem.Allocator, libdir: []const u8) ![]u8 {
+    return std.fmt.allocPrint(allocator, "{s}shochu/bitters:{s}shochu/tonic:{s}shochu", .{ libdir, libdir, libdir });
 }
 
 fn setupSubdirSymlinks(
@@ -108,12 +108,12 @@ fn setupSubdirSymlinks(
     subdir: []const u8,
     dll_names: []const []const u8,
 ) !void {
-    const host_sublib = try std.fmt.allocPrint(allocator, "lib/vodka/{s}/{s}", .{
+    const host_sublib = try std.fmt.allocPrint(allocator, "lib/shochu/{s}/{s}", .{
         subdir,
         if (arm64) "aarch64-windows" else "x86_64-windows",
     });
     defer allocator.free(host_sublib);
-    const wow64_sublib = try std.fmt.allocPrint(allocator, "lib/vodka/{s}/i386-windows", .{subdir});
+    const wow64_sublib = try std.fmt.allocPrint(allocator, "lib/shochu/{s}/i386-windows", .{subdir});
     defer allocator.free(wow64_sublib);
 
     const sys32_dir = try std.fs.path.join(allocator, &.{ default_pfx_dir, "drive_c/windows/system32" });
@@ -160,8 +160,8 @@ pub fn setupTonicSymlinks(allocator: std.mem.Allocator, default_pfx_dir: []const
     try setupSubdirSymlinks(allocator, default_pfx_dir, dist_dir, arm64, "tonic", &tonic_dlls);
 }
 
-/// Converts a POSIX path like `/a/b/c` into Vodka's escaped registry form `Z:\\a\\b\\c`.
-fn posixPathToVodkaRegAlloc(allocator: std.mem.Allocator, posix_path: []const u8) ![]u8 {
+/// Converts a POSIX path like `/a/b/c` into Shochu's escaped registry form `Z:\\a\\b\\c`.
+fn posixPathToShochuRegAlloc(allocator: std.mem.Allocator, posix_path: []const u8) ![]u8 {
     var out: std.ArrayList(u8) = .empty;
     errdefer out.deinit(allocator);
     try out.appendSlice(allocator, "Z:");
@@ -182,8 +182,8 @@ pub fn filterRegistry(allocator: std.mem.Allocator, filename: []const u8, dist_d
     const raw = fs_util.readFileAlloc(allocator, filename, 64 * 1024 * 1024) catch return;
     defer allocator.free(raw);
 
-    const vodka_dist_path: ?[]u8 = if (dist_dir) |dd| try posixPathToVodkaRegAlloc(allocator, dd) else null;
-    defer if (vodka_dist_path) |p| allocator.free(p);
+    const shochu_dist_path: ?[]u8 = if (dist_dir) |dd| try posixPathToShochuRegAlloc(allocator, dd) else null;
+    defer if (shochu_dist_path) |p| allocator.free(p);
 
     var out: std.ArrayList(u8) = .empty;
     defer out.deinit(allocator);
@@ -193,8 +193,8 @@ pub fn filterRegistry(allocator: std.mem.Allocator, filename: []const u8, dist_d
     while (lines.next()) |raw_line| {
         const line = std.mem.trim(u8, raw_line, " \t\r\n");
 
-        // Strip any build-machine Z:\<dist_dir> installer source paths (e.g. vodka-mono MSI InstallSource)
-        if (vodka_dist_path) |vdp| {
+        // Strip any build-machine Z:\<dist_dir> installer source paths (e.g. shochu-mono MSI InstallSource)
+        if (shochu_dist_path) |vdp| {
             if (line.len >= 5 and line[0] == '"' and std.mem.indexOf(u8, line, vdp) != null) {
                 continue;
             }
@@ -306,21 +306,21 @@ pub fn main(init: std.process.Init) !u8 {
 
     var env_map = try init.environ_map.clone(allocator);
     try env_map.put("LD_LIBRARY_PATH", ld_path);
-    try env_map.put("VODKAPREFIX", default_pfx_dir);
-    try env_map.put("VODKADEBUG", "-all");
-    try env_map.put("VODKADLLPATH", try buildVodkaDllPath(allocator, libdir));
+    try env_map.put("SHOCHUPREFIX", default_pfx_dir);
+    try env_map.put("SHOCHUDEBUG", "-all");
+    try env_map.put("SHOCHUDLLPATH", try buildShochuDllPath(allocator, libdir));
 
     const bin_dir = try std.fs.path.join(allocator, &.{ dist_dir, if (arm64) "bin-arm64" else "bin" });
-    const vodka_bin = try std.fs.path.join(allocator, &.{ bin_dir, "vodka" });
-    const vodkaboot_bin = try std.fs.path.join(allocator, &.{ bin_dir, "vodkaboot" });
-    const vodkaserver_bin = try std.fs.path.join(allocator, &.{ bin_dir, "vodkaserver" });
+    const shochu_bin = try std.fs.path.join(allocator, &.{ bin_dir, "shochu" });
+    const shochuboot_bin = try std.fs.path.join(allocator, &.{ bin_dir, "shochuboot" });
+    const shochuserver_bin = try std.fs.path.join(allocator, &.{ bin_dir, "shochuserver" });
 
-    const rc1 = if (fs_util.fileExists(allocator, vodkaboot_bin, true))
-        try runCmdWithEnv(allocator, &.{vodkaboot_bin}, &env_map)
+    const rc1 = if (fs_util.fileExists(allocator, shochuboot_bin, true))
+        try runCmdWithEnv(allocator, &.{shochuboot_bin}, &env_map)
     else
-        try runCmdWithEnv(allocator, &.{ vodka_bin, "vodkaboot" }, &env_map);
+        try runCmdWithEnv(allocator, &.{ shochu_bin, "shochuboot" }, &env_map);
     if (rc1 != 0) return @intCast(rc1);
-    const rc2 = try runCmdWithEnv(allocator, &.{ vodkaserver_bin, "-w" }, &env_map);
+    const rc2 = try runCmdWithEnv(allocator, &.{ shochuserver_bin, "-w" }, &env_map);
     if (rc2 != 0) return @intCast(rc2);
 
     try setupDllSymlinksWalk(allocator, default_pfx_dir, dist_dir, arm64);
@@ -347,8 +347,8 @@ test "filterRegistry strips build-machine drive font and installer paths" {
         \\"BuildFont"="Z:\\usr\\share\\fonts\\build.ttf"
         \\
         \\[Software\\Classes\\Installer\\Products\\ABC\\SourceList] 123456
-        \\"LastUsedSource"="n;1;Z:\\tmp\\build\\dist\\files\\share\\vodka\\mono\\"
-        \\"PackageName"="vodkamono-support.msi"
+        \\"LastUsedSource"="n;1;Z:\\tmp\\build\\dist\\files\\share\\shochu\\mono\\"
+        \\"PackageName"="shochumono-support.msi"
         \\
         \\[Software\\Other] 123456
         \\"KeepMe"="C:\\keep.txt"
@@ -363,15 +363,15 @@ test "filterRegistry strips build-machine drive font and installer paths" {
     try std.testing.expect(std.mem.indexOf(u8, result, "\"Arial\"=\"arial.ttf\"") != null);
     try std.testing.expect(std.mem.indexOf(u8, result, "BuildFont") == null);
     try std.testing.expect(std.mem.indexOf(u8, result, "LastUsedSource") == null);
-    try std.testing.expect(std.mem.indexOf(u8, result, "\"PackageName\"=\"vodkamono-support.msi\"") != null);
+    try std.testing.expect(std.mem.indexOf(u8, result, "\"PackageName\"=\"shochumono-support.msi\"") != null);
     try std.testing.expect(std.mem.indexOf(u8, result, "\"KeepMe\"=\"C:\\\\keep.txt\"") != null);
 }
 
-test "buildVodkaDllPath includes bitters and tonic directories before vodka" {
+test "buildShochuDllPath includes bitters and tonic directories before shochu" {
     const allocator = std.testing.allocator;
-    const p = try buildVodkaDllPath(allocator, "/opt/pisco/files/lib/");
+    const p = try buildShochuDllPath(allocator, "/opt/pisco/files/lib/");
     defer allocator.free(p);
-    try std.testing.expectEqualStrings("/opt/pisco/files/lib/vodka/bitters:/opt/pisco/files/lib/vodka/tonic:/opt/pisco/files/lib/vodka", p);
+    try std.testing.expectEqualStrings("/opt/pisco/files/lib/shochu/bitters:/opt/pisco/files/lib/shochu/tonic:/opt/pisco/files/lib/shochu", p);
 }
 
 test "setupBittersSymlinks links multi-arch Bitters DLLs into default prefix" {
@@ -382,8 +382,8 @@ test "setupBittersSymlinks links multi-arch Bitters DLLs into default prefix" {
 
     const dist_dir = tmp_root ++ "/dist/files";
     const pfx_dir = tmp_root ++ "/dist/files/share/default_pfx";
-    const bit64 = dist_dir ++ "/lib/vodka/bitters/x86_64-windows";
-    const bit32 = dist_dir ++ "/lib/vodka/bitters/i386-windows";
+    const bit64 = dist_dir ++ "/lib/shochu/bitters/x86_64-windows";
+    const bit32 = dist_dir ++ "/lib/shochu/bitters/i386-windows";
     fs_util.makedirs(allocator, bit64);
     fs_util.makedirs(allocator, bit32);
 
@@ -412,8 +412,8 @@ test "setupBittersSymlinks links multi-arch Bitters DLLs into default prefix" {
         const link32 = try fs_util.readLinkAlloc(allocator, dst32);
         defer allocator.free(link32);
 
-        try std.testing.expect(std.mem.indexOf(u8, link64, "lib/vodka/bitters/x86_64-windows/") != null);
-        try std.testing.expect(std.mem.indexOf(u8, link32, "lib/vodka/bitters/i386-windows/") != null);
+        try std.testing.expect(std.mem.indexOf(u8, link64, "lib/shochu/bitters/x86_64-windows/") != null);
+        try std.testing.expect(std.mem.indexOf(u8, link32, "lib/shochu/bitters/i386-windows/") != null);
     }
 }
 
@@ -425,8 +425,8 @@ test "setupTonicSymlinks links multi-arch Tonic sapi.dll into default prefix" {
 
     const dist_dir = tmp_root ++ "/dist/files";
     const pfx_dir = tmp_root ++ "/dist/files/share/default_pfx";
-    const ton64 = dist_dir ++ "/lib/vodka/tonic/x86_64-windows";
-    const ton32 = dist_dir ++ "/lib/vodka/tonic/i386-windows";
+    const ton64 = dist_dir ++ "/lib/shochu/tonic/x86_64-windows";
+    const ton32 = dist_dir ++ "/lib/shochu/tonic/i386-windows";
     fs_util.makedirs(allocator, ton64);
     fs_util.makedirs(allocator, ton32);
 
@@ -445,6 +445,6 @@ test "setupTonicSymlinks links multi-arch Tonic sapi.dll into default prefix" {
     const link32 = try fs_util.readLinkAlloc(allocator, dst32);
     defer allocator.free(link32);
 
-    try std.testing.expect(std.mem.indexOf(u8, link64, "lib/vodka/tonic/x86_64-windows/sapi.dll") != null);
-    try std.testing.expect(std.mem.indexOf(u8, link32, "lib/vodka/tonic/i386-windows/sapi.dll") != null);
+    try std.testing.expect(std.mem.indexOf(u8, link64, "lib/shochu/tonic/x86_64-windows/sapi.dll") != null);
+    try std.testing.expect(std.mem.indexOf(u8, link32, "lib/shochu/tonic/i386-windows/sapi.dll") != null);
 }

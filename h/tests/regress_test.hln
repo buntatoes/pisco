@@ -118,18 +118,18 @@ end
 def test_balatro_requires_gl_lines() -> Void
   g = known_game("balatro")
   t.assert_eq_i64(g.required_patterns.len.to_i64, 2, "balatro 2 required patterns")
-  t.assert(!reg.evaluate_lines(g, ["vodka-pe: loaded Balatro.exe"]).passed, "vodka-pe alone fails")
+  t.assert(!reg.evaluate_lines(g, ["shochu-pe: loaded Balatro.exe"]).passed, "shochu-pe alone fails")
 
-  ctx = "vodka-gl: createWglContext OK hglrc=0x10 hdc=0x20 win=0x30 fb=0x0"
+  ctx = "shochu-gl: createWglContext OK hglrc=0x10 hdc=0x20 win=0x30 fb=0x0"
   t.assert(!reg.evaluate_lines(g, [ctx]).passed, "ctx alone fails")
 
-  small = "vodka-gl: SwapBuffers #1 hdc=0x20 win=0x30 (320x240)"
+  small = "shochu-gl: SwapBuffers #1 hdc=0x20 win=0x30 (320x240)"
   t.assert(!reg.evaluate_lines(g, [ctx, small]).passed, "undersized swap fails")
 
-  sized = "vodka-gl: SwapBuffers #1 hdc=0x20 win=0x30 (1280x720)"
-  t.assert(reg.evaluate_lines(g, ["vodka-pe: loaded", ctx, sized]).passed, "sized GL lines pass")
+  sized = "shochu-gl: SwapBuffers #1 hdc=0x20 win=0x30 (1280x720)"
+  t.assert(reg.evaluate_lines(g, ["shochu-pe: loaded", ctx, sized]).passed, "sized GL lines pass")
 
-  fallback = "vodka-gl: SwapBuffers(fallback) #1 win=0x30"
+  fallback = "shochu-gl: SwapBuffers(fallback) #1 win=0x30"
   t.assert(!reg.evaluate_lines(g, [ctx, fallback]).passed, "unsized fallback swap fails")
 end
 

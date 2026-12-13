@@ -35,12 +35,12 @@ def test_parse_nvidia_icd_and_discovery() -> Void
   icd_file = path.join(icd_dir, "nvidia_icd.json")
   _ = fs.write_file(icd_file, "{\"file_format_version\":\"1.0.1\",\"ICD\":{\"library_path\":\"#{fake_egl}\"}}")
 
-  found = gpu_nv.find_nvidia_vodka_dll_dir_from_icd_files([path.join(tmp, "missing.json"), icd_file], Array[String].new())
+  found = gpu_nv.find_nvidia_shochu_dll_dir_from_icd_files([path.join(tmp, "missing.json"), icd_file], Array[String].new())
   t.assert_eq_str(found, nvngx_dir, "found nvngx wine dir")
 
   _ = fs.remove_all(nvngx_dir)
   _ = fs.write_file(path.join(path.join(lib_dir, "nvidia"), "nvngx.dll"), "MZ")
-  found2 = gpu_nv.find_nvidia_vodka_dll_dir_from_icd_files([icd_file], Array[String].new())
+  found2 = gpu_nv.find_nvidia_shochu_dll_dir_from_icd_files([icd_file], Array[String].new())
   t.assert_eq_str(found2, path.join(lib_dir, "nvidia"), "found fallback nvidia dir")
 end
 

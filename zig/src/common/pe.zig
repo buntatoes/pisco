@@ -16,36 +16,36 @@ pub const PeSrvInfo = struct {
     is_managed: bool,
 };
 
-const vodka_builtin_symlink_suffixes = [_][]const u8{
-    "/lib/vodka/i386-unix",
-    "/lib/vodka/i386-windows",
-    "/lib/vodka/x86_64-unix",
-    "/lib/vodka/x86_64-windows",
-    "/lib/vodka/aarch64-unix",
-    "/lib/vodka/aarch64-windows",
+const shochu_builtin_symlink_suffixes = [_][]const u8{
+    "/lib/shochu/i386-unix",
+    "/lib/shochu/i386-windows",
+    "/lib/shochu/x86_64-unix",
+    "/lib/shochu/x86_64-windows",
+    "/lib/shochu/aarch64-unix",
+    "/lib/shochu/aarch64-windows",
     // legacy paths
-    "/lib/vodka",
-    "/lib/vodka/fakedlls",
-    "/lib64/vodka",
-    "/lib64/vodka/fakedlls",
-    "/lib64/vodka/x86_64-unix",
-    "/lib64/vodka/x86_64-windows",
+    "/lib/shochu",
+    "/lib/shochu/fakedlls",
+    "/lib64/shochu",
+    "/lib64/shochu/fakedlls",
+    "/lib64/shochu/x86_64-unix",
+    "/lib64/shochu/x86_64-windows",
 };
 
-pub fn dirnameEndsWithVodkaLibDir(target: []const u8) bool {
+pub fn dirnameEndsWithShochuLibDir(target: []const u8) bool {
     const dir = std.fs.path.dirname(target) orelse "";
-    for (vodka_builtin_symlink_suffixes) |suffix| {
+    for (shochu_builtin_symlink_suffixes) |suffix| {
         if (std.mem.endsWith(u8, dir, suffix)) return true;
     }
     return false;
 }
 
-/// Checks whether a file or symlink is a Vodka builtin/placeholder DLL.
-pub fn isVodkaBuiltinDll(allocator: std.mem.Allocator, path: []const u8) bool {
+/// Checks whether a file or symlink is a Shochu builtin/placeholder DLL.
+pub fn isShochuBuiltinDll(allocator: std.mem.Allocator, path: []const u8) bool {
     if (fs_util.isSymlink(allocator, path)) {
         if (fs_util.readLinkAlloc(allocator, path)) |target| {
             defer allocator.free(target);
-            if (dirnameEndsWithVodkaLibDir(target)) return true;
+            if (dirnameEndsWithShochuLibDir(target)) return true;
         } else |_| {}
     }
 
@@ -55,8 +55,8 @@ pub fn isVodkaBuiltinDll(allocator: std.mem.Allocator, path: []const u8) bool {
     const n = fs_util.readFilePrefix(allocator, path, &buf) catch return false;
     if (n < 0x40 + 17) return false;
     const tag = buf[0x40..n];
-    return std.mem.startsWith(u8, tag, "Vodka placeholder DLL") or
-        std.mem.startsWith(u8, tag, "Vodka builtin DLL");
+    return std.mem.startsWith(u8, tag, "Shochu placeholder DLL") or
+        std.mem.startsWith(u8, tag, "Shochu builtin DLL");
 }
 
 /// Returns 32 for PE32, 64 for PE32+, or 0 if not a valid PE image.

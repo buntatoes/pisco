@@ -1,4 +1,4 @@
-# Linux / Vodka Debugging Tips
+# Linux / Shochu Debugging Tips
 
 ## Unstripped Debug Builds
 
@@ -11,7 +11,7 @@ zig build                          # Standalone Debug build (DWARF symbols in zi
 
 ## Attaching GDB
 
-Attach directly to a running Windows `.exe` under Vodka:
+Attach directly to a running Windows `.exe` under Shochu:
 
 ```bash
 ps aux | grep Game
@@ -28,15 +28,15 @@ Set Steam Launch Options to:
 PROTON_LOG=1 STEAM_COMPAT_LAUNCHER_SERVICE=proton %command%
 ```
 
-Inspect `steam-$APPID.log` for the `steam-runtime-launch-client` bus command (or use predictable bus name `com.steampowered.App<APPID>`), then launch a shell inside the container with `VODKAPREFIX` preconfigured (e.g., `vodka vodkadbg`).
+Inspect `steam-$APPID.log` for the `steam-runtime-launch-client` bus command (or use predictable bus name `com.steampowered.App<APPID>`), then launch a shell inside the container with `SHOCHUPREFIX` preconfigured (e.g., `shochu shochudbg`).
 
 ## Launching an Alternate Binary
 
 - **Command substitution:**
   ```bash
-  echo "%command%" | sed 's/pisco waitforexitandrun .*/pisco waitforexitandrun vodkacfg/' | sh
+  echo "%command%" | sed 's/pisco waitforexitandrun .*/pisco waitforexitandrun shochucfg/' | sh
   ```
-- **Pressure-Vessel shell:** Set `PRESSURE_VESSEL_SHELL=instead %command%` to open a shell where `$@` holds the original launch command, then run `"$HOME/.steam/root/compatibilitytools.d/Pisco/pisco" waitforexitandrun vodkacfg`.
+- **Pressure-Vessel shell:** Set `PRESSURE_VESSEL_SHELL=instead %command%` to open a shell where `$@` holds the original launch command, then run `"$HOME/.steam/root/compatibilitytools.d/Pisco/pisco" waitforexitandrun shochucfg`.
 
 ## Crash & Trace Log Triage (Dev-Only)
 

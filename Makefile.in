@@ -135,7 +135,7 @@ include $(SRC)/make/rules-common.mk
 include $(SRC)/make/rules-makedep.mk
 include $(SRC)/make/rules-meson.mk
 include $(SRC)/make/rules-cmake.mk
-include $(SRC)/make/rules-vodka-tools.mk
+include $(SRC)/make/rules-shochu-tools.mk
 include $(SRC)/make/rules-cargo.mk
 include $(SRC)/make/rules-zig.mk
 
@@ -320,10 +320,10 @@ $(eval $(call rules-zig,potato,aarch64,unix))
 
 
 ##
-## steam.exe (native Zig cross-compiled PE + vodka-build --builtin)
+## steam.exe (native Zig cross-compiled PE + shochu-build --builtin)
 ##
 
-STEAMEXE_DEPENDS = vodka
+STEAMEXE_DEPENDS = shochu
 
 $(eval $(call create-rules-common,steamexe,STEAMEXE,i386,unix))
 $(eval $(call create-rules-common,steamexe,STEAMEXE,x86_64,unix))
@@ -332,50 +332,50 @@ $(eval $(call create-rules-common,steamexe,STEAMEXE,aarch64,unix))
 $(OBJ)/.steamexe-source $(OBJ)/.steamexe-post-source $(OBJ)/.steamexe-i386-configure $(OBJ)/.steamexe-x86_64-configure $(OBJ)/.steamexe-aarch64-configure:
 	touch $@
 
-$(OBJ)/.steamexe-i386-build: $(OBJ)/.vodka-build
+$(OBJ)/.steamexe-i386-build: $(OBJ)/.shochu-build
 	@echo ":: installing native Zig steam.exe (i386)..." >&2
-	mkdir -p $(STEAMEXE_i386_DST)/lib/vodka/i386-windows
-	cp -a $(SRCDIR)/zig-out/windows/i386-windows/steam.exe $(STEAMEXE_i386_DST)/lib/vodka/i386-windows/steam.exe
-	$(call make-builtin,$(STEAMEXE_i386_DST)/lib/vodka/i386-windows/steam.exe)
+	mkdir -p $(STEAMEXE_i386_DST)/lib/shochu/i386-windows
+	cp -a $(SRCDIR)/zig-out/windows/i386-windows/steam.exe $(STEAMEXE_i386_DST)/lib/shochu/i386-windows/steam.exe
+	$(call make-builtin,$(STEAMEXE_i386_DST)/lib/shochu/i386-windows/steam.exe)
 	touch $@
 
-$(OBJ)/.steamexe-x86_64-build: $(OBJ)/.vodka-build
+$(OBJ)/.steamexe-x86_64-build: $(OBJ)/.shochu-build
 	@echo ":: installing native Zig steam.exe (x86_64)..." >&2
-	mkdir -p $(STEAMEXE_x86_64_DST)/lib/vodka/x86_64-windows
-	cp -a $(SRCDIR)/zig-out/windows/x86_64-windows/steam.exe $(STEAMEXE_x86_64_DST)/lib/vodka/x86_64-windows/steam.exe
-	$(call make-builtin,$(STEAMEXE_x86_64_DST)/lib/vodka/x86_64-windows/steam.exe)
+	mkdir -p $(STEAMEXE_x86_64_DST)/lib/shochu/x86_64-windows
+	cp -a $(SRCDIR)/zig-out/windows/x86_64-windows/steam.exe $(STEAMEXE_x86_64_DST)/lib/shochu/x86_64-windows/steam.exe
+	$(call make-builtin,$(STEAMEXE_x86_64_DST)/lib/shochu/x86_64-windows/steam.exe)
 	touch $@
 
-$(OBJ)/.steamexe-aarch64-build: $(OBJ)/.vodka-build
+$(OBJ)/.steamexe-aarch64-build: $(OBJ)/.shochu-build
 	@echo ":: installing native Zig steam.exe (aarch64)..." >&2
-	mkdir -p $(STEAMEXE_aarch64_DST)/lib/vodka/aarch64-windows
-	cp -a $(SRCDIR)/zig-out/windows/aarch64-windows/steam.exe $(STEAMEXE_aarch64_DST)/lib/vodka/aarch64-windows/steam.exe
-	$(call make-builtin,$(STEAMEXE_aarch64_DST)/lib/vodka/aarch64-windows/steam.exe)
+	mkdir -p $(STEAMEXE_aarch64_DST)/lib/shochu/aarch64-windows
+	cp -a $(SRCDIR)/zig-out/windows/aarch64-windows/steam.exe $(STEAMEXE_aarch64_DST)/lib/shochu/aarch64-windows/steam.exe
+	$(call make-builtin,$(STEAMEXE_aarch64_DST)/lib/shochu/aarch64-windows/steam.exe)
 	touch $@
 
 
 ##
-## Vodka (standalone Zig + inline-assembly Windows compatibility runtime)
+## Shochu (standalone Zig + inline-assembly Windows compatibility runtime)
 ##
 
-VODKA_ORIGIN := $(SRCDIR)/Vodka
-VODKA_ZIG_OUT := $(VODKA_ORIGIN)/zig-out
+SHOCHU_ORIGIN := $(SRCDIR)/Shochu
+SHOCHU_ZIG_OUT := $(SHOCHU_ORIGIN)/zig-out
 
-.PHONY: vodka
-vodka: $(OBJ)/.vodka-build
+.PHONY: shochu
+shochu: $(OBJ)/.shochu-build
 
-$(OBJ)/.vodka-build: | $(DST_DIR)
-	@echo ":: building standalone Vodka runtime (Zig + inline assembly)..." >&2
-	cd $(VODKA_ORIGIN) && zig build -Doptimize=ReleaseSafe -Dglibc-compat=true $(ZIG_CPU_OPT)
+$(OBJ)/.shochu-build: | $(DST_DIR)
+	@echo ":: building standalone Shochu runtime (Zig + inline assembly)..." >&2
+	cd $(SHOCHU_ORIGIN) && zig build -Doptimize=ReleaseSafe -Dglibc-compat=true $(ZIG_CPU_OPT)
 	mkdir -p $(DST_DIR)/bin $(DST_DIR)/lib $(DST_DIR)/share
-	cp -a $(VODKA_ZIG_OUT)/bin/* $(DST_DIR)/bin/
-	cp -a $(VODKA_ZIG_OUT)/lib/libvodka_*.so $(DST_DIR)/lib/ 2>/dev/null || true
-	cp -a $(VODKA_ZIG_OUT)/lib/libvodkawayland.so $(DST_DIR)/lib/ 2>/dev/null || true
-	cp -a $(VODKA_ZIG_OUT)/lib/vodka $(DST_DIR)/lib/
-	cp -a $(VODKA_ZIG_OUT)/share/vodka $(DST_DIR)/share/
+	cp -a $(SHOCHU_ZIG_OUT)/bin/* $(DST_DIR)/bin/
+	cp -a $(SHOCHU_ZIG_OUT)/lib/libshochu_*.so $(DST_DIR)/lib/ 2>/dev/null || true
+	cp -a $(SHOCHU_ZIG_OUT)/lib/libshochuwayland.so $(DST_DIR)/lib/ 2>/dev/null || true
+	cp -a $(SHOCHU_ZIG_OUT)/lib/shochu $(DST_DIR)/lib/
+	cp -a $(SHOCHU_ZIG_OUT)/share/shochu $(DST_DIR)/share/
 	touch $@
 
-all-dist: vodka
+all-dist: shochu
 
 
 ##
@@ -384,7 +384,7 @@ all-dist: vodka
 
 BITTERS_ORIGIN := $(SRCDIR)/bitters
 BITTERS_ZIG_OUT := $(BITTERS_ORIGIN)/zig-out
-BITTERS_DST := $(DST_LIBDIR)/vodka/bitters
+BITTERS_DST := $(DST_LIBDIR)/shochu/bitters
 
 .PHONY: bitters
 bitters: $(OBJ)/.bitters-build
@@ -409,7 +409,7 @@ all-dist: bitters
 
 TONIC_ORIGIN := $(SRCDIR)/tonic
 TONIC_ZIG_OUT := $(TONIC_ORIGIN)/zig-out
-TONIC_DST := $(DST_LIBDIR)/vodka/tonic
+TONIC_DST := $(DST_LIBDIR)/shochu/tonic
 
 .PHONY: tonic
 tonic: $(OBJ)/.tonic-build
@@ -437,7 +437,7 @@ all-dist: tonic
 
 ifneq ($(wildcard $(SRCDIR)/battleye-bridge/.*),)
 
-BATTLEYE_DEPENDS = vodka
+BATTLEYE_DEPENDS = shochu
 
 $(eval $(call rules-source,battleye,$(SRCDIR)/battleye-bridge))
 $(eval $(call rules-makedep,battleye,i386))
@@ -451,7 +451,7 @@ endif
 
 ifneq ($(wildcard $(SRCDIR)/eac-bridge/.*),)
 
-EAC_DEPENDS = vodka
+EAC_DEPENDS = shochu
 
 $(eval $(call rules-source,eac,$(SRCDIR)/eac-bridge))
 $(eval $(call create-rules-common,eac,EAC,x86_64,unix))
@@ -462,7 +462,7 @@ $(OBJ)/.eac-x86_64-build:
 	@echo ":: building eac-x86_64..." >&2
 	rsync -arx "$(EAC_SRC)/" "$(EAC_x86_64_OBJ)/"
 	env $(EAC_x86_64_ENV) \
-	$(MAKE) -C "$(EAC_x86_64_OBJ)" VODKA_OBJ="$(VODKA_ZIG_OUT)" HOST="x86_64-w64-mingw32" CROSSCXX="x86_64-w64-mingw32-g++" BIT="64"
+	$(MAKE) -C "$(EAC_x86_64_OBJ)" SHOCHU_OBJ="$(SHOCHU_ZIG_OUT)" HOST="x86_64-w64-mingw32" CROSSCXX="x86_64-w64-mingw32-g++" BIT="64"
 	mkdir -p $(OBJ)/dist-eac/v2/lib/x86_64-linux-gnu
 	$(call install-strip,$(EAC_x86_64_OBJ)/easyanticheat.so,$(OBJ)/dist-eac/v2/lib/x86_64-linux-gnu)
 	$(call install-strip,$(EAC_x86_64_OBJ)/easyanticheat.dll,$(OBJ)/dist-eac/v2/lib/x86_64-linux-gnu)
@@ -474,7 +474,7 @@ $(OBJ)/.eac-i386-build:
 	@echo ":: building eac-i386..." >&2
 	rsync -arx "$(EAC_SRC)/" "$(EAC_i386_OBJ)/"
 	env $(EAC_i386_ENV) \
-	$(MAKE) -C "$(EAC_i386_OBJ)" VODKA_OBJ="$(VODKA_ZIG_OUT)" HOST="i686-w64-mingw32" CROSSCXX="i686-w64-mingw32-g++" BIT="32"
+	$(MAKE) -C "$(EAC_i386_OBJ)" SHOCHU_OBJ="$(SHOCHU_ZIG_OUT)" HOST="i686-w64-mingw32" CROSSCXX="i686-w64-mingw32-g++" BIT="32"
 	mkdir -p $(OBJ)/dist-eac/v2/lib32
 	$(call install-strip,$(EAC_i386_OBJ)/easyanticheat.so,$(OBJ)/dist-eac/v2/lib32)
 	$(call install-strip,$(EAC_i386_OBJ)/easyanticheat.dll,$(OBJ)/dist-eac/v2/lib32)
@@ -752,19 +752,19 @@ all-dist: $(DIST_FONTS)
 ##
 
 GECKO_VER := 2.47.4
-GECKO_i386_TARBALL := vodka-gecko-$(GECKO_VER)-x86.tar.xz
-GECKO_x86_64_TARBALL := vodka-gecko-$(GECKO_VER)-x86_64.tar.xz
-GECKO_DST := $(DST_DIR)/share/vodka/gecko
+GECKO_i386_TARBALL := shochu-gecko-$(GECKO_VER)-x86.tar.xz
+GECKO_x86_64_TARBALL := shochu-gecko-$(GECKO_VER)-x86_64.tar.xz
+GECKO_DST := $(DST_DIR)/share/shochu/gecko
 
 $(OBJ)/.gecko-i386-dist: $(SRC)/contrib/$(GECKO_i386_TARBALL)
 	mkdir -p $(GECKO_DST)
-	rm -rf $(GECKO_DST)/vodka-gecko-$(GECKO_VER)-x86
+	rm -rf $(GECKO_DST)/shochu-gecko-$(GECKO_VER)-x86
 	tar --no-same-owner -xf $< -C $(GECKO_DST)
 	touch $@
 
 $(OBJ)/.gecko-x86_64-dist: $(SRC)/contrib/$(GECKO_x86_64_TARBALL)
 	mkdir -p $(GECKO_DST)
-	rm -rf $(GECKO_DST)/vodka-gecko-$(GECKO_VER)-x86_64
+	rm -rf $(GECKO_DST)/shochu-gecko-$(GECKO_VER)-x86_64
 	tar --no-same-owner -xf $< -C $(GECKO_DST)
 	touch $@
 
@@ -772,28 +772,28 @@ all-dist: $(OBJ)/.gecko-i386-dist $(OBJ)/.gecko-x86_64-dist
 
 
 ##
-## vodka-mono
+## shochu-mono
 ##
 
-VODKAMONO_VER := 11.3.0
-VODKAMONO_x86_64_TARBALL := vodka-mono-$(VODKAMONO_VER)-x86.tar.xz
-VODKAMONO_aarch64_TARBALL := vodka-mono-$(VODKAMONO_VER)-arm64.tar.xz
+SHOCHUMONO_VER := 11.3.0
+SHOCHUMONO_x86_64_TARBALL := shochu-mono-$(SHOCHUMONO_VER)-x86.tar.xz
+SHOCHUMONO_aarch64_TARBALL := shochu-mono-$(SHOCHUMONO_VER)-arm64.tar.xz
 ifeq ($(TARGET_ARCH),arm64)
-VODKAMONO_TARBALL := $(VODKAMONO_aarch64_TARBALL)
+SHOCHUMONO_TARBALL := $(SHOCHUMONO_aarch64_TARBALL)
 else
-VODKAMONO_TARBALL := $(VODKAMONO_x86_64_TARBALL)
+SHOCHUMONO_TARBALL := $(SHOCHUMONO_x86_64_TARBALL)
 endif
-DIST_VODKAMONO_DIR := $(DST_DIR)/share/vodka/mono
-DIST_VODKAMONO := $(OBJ)/.vodka-mono-dist
+DIST_SHOCHUMONO_DIR := $(DST_DIR)/share/shochu/mono
+DIST_SHOCHUMONO := $(OBJ)/.shochu-mono-dist
 
-$(DIST_VODKAMONO): $(SRC)/contrib/$(VODKAMONO_TARBALL)
-	mkdir -p $(DIST_VODKAMONO_DIR)
-	rm -rf $(DIST_VODKAMONO_DIR)/vodka-mono-$(VODKAMONO_VER)
-	tar --no-same-owner -xf $< -C $(DIST_VODKAMONO_DIR)
-	rm -f $(DIST_VODKAMONO_DIR)/vodka-mono; ln -s vodka-mono-$(VODKAMONO_VER) $(DIST_VODKAMONO_DIR)/vodka-mono
+$(DIST_SHOCHUMONO): $(SRC)/contrib/$(SHOCHUMONO_TARBALL)
+	mkdir -p $(DIST_SHOCHUMONO_DIR)
+	rm -rf $(DIST_SHOCHUMONO_DIR)/shochu-mono-$(SHOCHUMONO_VER)
+	tar --no-same-owner -xf $< -C $(DIST_SHOCHUMONO_DIR)
+	rm -f $(DIST_SHOCHUMONO_DIR)/shochu-mono; ln -s shochu-mono-$(SHOCHUMONO_VER) $(DIST_SHOCHUMONO_DIR)/shochu-mono
 	touch $@
 
-all-dist: $(DIST_VODKAMONO)
+all-dist: $(DIST_SHOCHUMONO)
 
 
 
@@ -804,11 +804,11 @@ all-dist: $(DIST_VODKAMONO)
 ##
 
 ICU_VER := 6.8.2
-ICU_x86_64_DIST_DIR := $(DST_LIBDIR)/vodka/icu/x86_64-windows
+ICU_x86_64_DIST_DIR := $(DST_LIBDIR)/shochu/icu/x86_64-windows
 ICU_x86_64_TARBALL := icu-$(ICU_VER)-x86_64.tar.xz
-ICU_i386_DIST_DIR := $(DST_LIBDIR)/vodka/icu/i386-windows
+ICU_i386_DIST_DIR := $(DST_LIBDIR)/shochu/icu/i386-windows
 ICU_i386_TARBALL := icu-$(ICU_VER)-x86.tar.xz
-ICU_aarch64_DIST_DIR := $(DST_LIBDIR)/vodka/icu/aarch64-windows
+ICU_aarch64_DIST_DIR := $(DST_LIBDIR)/shochu/icu/aarch64-windows
 ICU_aarch64_TARBALL := icu-$(ICU_VER)-x86_64.tar.xz # TODO: Build ICU for arm64(ec/x).
 
 $(OBJ)/.icu-x86_64-dist: $(SRC)/icu/$(ICU_x86_64_TARBALL)
@@ -840,8 +840,8 @@ endif
 ## default_pfx
 ##
 
-default_pfx: vodka gst_good gst_plugins_rs steamexe bitters tonic
-	find $(DST_LIBDIR)/vodka -type f -execdir chmod a-w '{}' '+'
+default_pfx: shochu gst_good gst_plugins_rs steamexe bitters tonic
+	find $(DST_LIBDIR)/shochu -type f -execdir chmod a-w '{}' '+'
 	rm -rf $(abspath $(DIST_PREFIX))
 	rm -rf $(abspath $(DIST_PREFIX_ARM64))
 ifneq ($(findstring x86_64,$(unix_ARCHS)),)
@@ -969,13 +969,13 @@ redist: all
 
 .PHONY: module32 module64 module
 
-module32: vodka
-	cd $(VODKA_ORIGIN) && zig build -Doptimize=ReleaseSafe -Dglibc-compat=true $(ZIG_CPU_OPT)
+module32: shochu
+	cd $(SHOCHU_ORIGIN) && zig build -Doptimize=ReleaseSafe -Dglibc-compat=true $(ZIG_CPU_OPT)
 
-module64: vodka
-	cd $(VODKA_ORIGIN) && zig build -Doptimize=ReleaseSafe -Dglibc-compat=true $(ZIG_CPU_OPT)
+module64: shochu
+	cd $(SHOCHU_ORIGIN) && zig build -Doptimize=ReleaseSafe -Dglibc-compat=true $(ZIG_CPU_OPT)
 
-module: vodka
+module: shochu
 
 ###############################
 else # outside of the container
@@ -1047,7 +1047,7 @@ targets:
 	$(info make install           - install the proton build locally in $(STEAM_DIR))
 	$(info make deploy            - create a build ready to be uploaded to steamworks in deploy/)
 	$(info make redist            - create an easily sharable proton redistributable in redist/)
-	$(info make module=xyz module - build the selected vodka dll)
+	$(info make module=xyz module - build the selected shochu dll)
 
 
 .PHONY: default

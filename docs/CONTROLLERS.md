@@ -1,11 +1,11 @@
-# Controllers in Pisco & Vodka
+# Controllers in Pisco & Shochu
 
-Vodka implements Windows controller APIs (`XInput`, `DirectInput`, `WinMM`, `HID`, and `Raw Input`) directly in Zig without SDL2 or virtual HID kernel bridges.
+Shochu implements Windows controller APIs (`XInput`, `DirectInput`, `WinMM`, `HID`, and `Raw Input`) directly in Zig without SDL2 or virtual HID kernel bridges.
 
 ## Architecture
 
-- **PE DLLs (`Vodka/vodka/src/dlls/`):** `xinput1_4.zig`, `dinput8.zig`, `winmm.zig`, and `audio_input/` (`dinput.zig`, `hid.zig`, `joy_cpl.zig`, `xinputuap.zig`).
-- **Unix Input Thunks (`Vodka/vodka/src/ntdll/net_input_thunks.zig`):** Reads Linux `/dev/input/event*` (`evdev` + `FF_RUMBLE` haptics) with `/dev/input/js*` fallback. Supports Xbox, DualSense/DS4, Switch Pro, Steam Deck / PC handhelds, and Steam Input virtual controllers.
+- **PE DLLs (`Shochu/shochu/src/dlls/`):** `xinput1_4.zig`, `dinput8.zig`, `winmm.zig`, and `audio_input/` (`dinput.zig`, `hid.zig`, `joy_cpl.zig`, `xinputuap.zig`).
+- **Unix Input Thunks (`Shochu/shochu/src/ntdll/net_input_thunks.zig`):** Reads Linux `/dev/input/event*` (`evdev` + `FF_RUMBLE` haptics) with `/dev/input/js*` fallback. Supports Xbox, DualSense/DS4, Switch Pro, Steam Deck / PC handhelds, and Steam Input virtual controllers.
 
 ## Permissions & Troubleshooting
 

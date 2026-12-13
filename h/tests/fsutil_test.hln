@@ -97,7 +97,7 @@ def test_builtin_dll_classification() -> Void
 
   wine_pe = path.join(tmp, "ntdll_wine.dll")
   t.assert(write_pe_stub(wine_pe, "Wine builtin DLL"), "write wine PE")
-  t.assert(!pe.is_vodka_builtin_dll(wine_pe), "Wine PE not Vodka builtin")
+  t.assert(!pe.is_shochu_builtin_dll(wine_pe), "Wine PE not Shochu builtin")
   t.assert(pe.is_foreign_runtime_builtin_dll(wine_pe), "Wine PE is foreign builtin")
   t.assert(pe.is_replaceable_builtin_dll(wine_pe), "Wine PE is replaceable")
 
@@ -106,15 +106,15 @@ def test_builtin_dll_classification() -> Void
   t.assert(pe.is_foreign_runtime_builtin_dll(wine_sym), "Wine symlink foreign")
   t.assert(pe.is_replaceable_builtin_dll(wine_sym), "Wine symlink replaceable")
 
-  vodka_sym = path.join(tmp, "ntdll_vodka.dll")
-  t.assert(fs.symlink("/opt/pisco/files/lib/vodka/x86_64-windows/ntdll.dll", vodka_sym), "symlink vodka")
-  t.assert(pe.is_vodka_builtin_dll(vodka_sym), "Vodka symlink builtin")
-  t.assert(!pe.is_foreign_runtime_builtin_dll(vodka_sym), "Vodka symlink not foreign")
-  t.assert(pe.is_replaceable_builtin_dll(vodka_sym), "Vodka symlink replaceable")
+  shochu_sym = path.join(tmp, "ntdll_shochu.dll")
+  t.assert(fs.symlink("/opt/pisco/files/lib/shochu/x86_64-windows/ntdll.dll", shochu_sym), "symlink shochu")
+  t.assert(pe.is_shochu_builtin_dll(shochu_sym), "Shochu symlink builtin")
+  t.assert(!pe.is_foreign_runtime_builtin_dll(shochu_sym), "Shochu symlink not foreign")
+  t.assert(pe.is_replaceable_builtin_dll(shochu_sym), "Shochu symlink replaceable")
 
   native_pe = path.join(tmp, "vcruntime140.dll")
   t.assert(write_pe_stub(native_pe, "This program cannot be run in DOS mode."), "write native PE")
-  t.assert(!pe.is_vodka_builtin_dll(native_pe), "native PE not Vodka")
+  t.assert(!pe.is_shochu_builtin_dll(native_pe), "native PE not Shochu")
   t.assert(!pe.is_foreign_runtime_builtin_dll(native_pe), "native PE not foreign")
   t.assert(!pe.is_replaceable_builtin_dll(native_pe), "native PE not replaceable")
 end

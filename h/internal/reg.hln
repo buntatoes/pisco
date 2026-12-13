@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: BSD-3-Clause
 # Copyright (c) 2026 buntatoes
 #
-# Vodka .reg file helpers for Pisco prefix creation and version migration.
+# Shochu .reg file helpers for Pisco prefix creation and version migration.
 
 import "std/fs" as fs
 import "std/str" as str

@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: BSD-3-Clause
 // Copyright (c) 2026 buntatoes
 //
-// Dev-only crash and regression triage analyzer for PISCO_LOG / VODKA / BITTERS_TRACE logs.
+// Dev-only crash and regression triage analyzer for PISCO_LOG / SHOCHU / BITTERS_TRACE logs.
 // Streams multi-million-line logs in O(1) memory, classifies fatal SEH/signal crashes,
 // unresolved imports, DXBC/SPIR-V/Vulkan/draw failures, and presentation progress, and
 // prints pre-crash context.
@@ -56,16 +56,16 @@ module Patterns =
     let private mk (p: string) = Regex(p, RegexOptions.Compiled)
 
     let unhandledSeh =
-        mk @"vodka-seh:\s+unhandled\s+sig=(\d+).*?fault=(0x[0-9a-fA-F]+)\s+rip=([^\s]+)\s+ret0=([^\s]+).*?last_thunk=([^\s]+)"
+        mk @"shochu-seh:\s+unhandled\s+sig=(\d+).*?fault=(0x[0-9a-fA-F]+)\s+rip=([^\s]+)\s+ret0=([^\s]+).*?last_thunk=([^\s]+)"
 
-    let handledSeh = mk @"vodka-seh:\s+sig=(\d+)\s+#\d+"
+    let handledSeh = mk @"shochu-seh:\s+sig=(\d+)\s+#\d+"
 
     let fatalSignal =
         mk @"\b(Segmentation fault|SIGSEGV|SIGABRT|SIGILL|SIGBUS|panic:|Unhandled exception)\b"
 
-    let unresolvedImport = mk @"vodka-ntdll:\s+unresolved\s+import\s+([^\s]+)"
-    let unresolvedOrd = mk @"vodka-ntdll:\s+unresolved\s+ordinal\s+import\s+([^\s]+)"
-    let unresolvedSteam = mk @"vodka-steam:\s+unresolved\s+steamclient64\s+export\s+""([^""]+)"""
+    let unresolvedImport = mk @"shochu-ntdll:\s+unresolved\s+import\s+([^\s]+)"
+    let unresolvedOrd = mk @"shochu-ntdll:\s+unresolved\s+ordinal\s+import\s+([^\s]+)"
+    let unresolvedSteam = mk @"shochu-steam:\s+unresolved\s+steamclient64\s+export\s+""([^""]+)"""
 
     let shaderOk = mk @"bitters-shader:\s+ok\b"
     let shaderFail = mk @"bitters-shader:\s+compileDxbcToSpirv\s+failed\s+\(([^)]+)\)\s+stage=([^\s]+)\s+kind=([^\s]+)(?:.*?op=(\d+))?"
@@ -84,7 +84,7 @@ module Patterns =
         mk @"bitters-frame-probe\s+#(\d+):.*?mean_luma=(\d+)\s+nonblack_pct=(\d+)\s+bright_pct=(\d+)\s+buckets=(\d+)\s+frame_draws=(\d+)"
 
     let glSwap =
-        mk @"vodka-gl:\s+SwapBuffers\s+#(\d+)\s+hdc=0x[0-9a-fA-F]+\s+win=0x[0-9a-fA-F]+\s+\((\d+)x(\d+)\)"
+        mk @"shochu-gl:\s+SwapBuffers\s+#(\d+)\s+hdc=0x[0-9a-fA-F]+\s+win=0x[0-9a-fA-F]+\s+\((\d+)x(\d+)\)"
 
     let stubWarn =
         mk @"\b(E_NOTIMPL|STATUS_NOT_IMPLEMENTED|DXGI_ERROR_DEVICE_REMOVED|DXGI_ERROR_DEVICE_HUNG|DXGI_ERROR_DEVICE_RESET)\b"
@@ -413,10 +413,10 @@ let printHuman (sourceLabel: string) (topN: int) (r: TriageReport) =
 let runSelfTest () =
     let sample = [
         "Pisco: launching app 548430"
-        "vodka-ntdll: unresolved import kernel32.dll!SetThreadDescription"
-        "vodka-ntdll: unresolved import kernel32.dll!SetThreadDescription"
-        "vodka-ntdll: unresolved ordinal import ole32.dll!#42"
-        "vodka-steam: unresolved steamclient64 export \"SteamInternal_FindOrCreateUserInterface\""
+        "shochu-ntdll: unresolved import kernel32.dll!SetThreadDescription"
+        "shochu-ntdll: unresolved import kernel32.dll!SetThreadDescription"
+        "shochu-ntdll: unresolved ordinal import ole32.dll!#42"
+        "shochu-steam: unresolved steamclient64 export \"SteamInternal_FindOrCreateUserInterface\""
         "bitters-shader: ok kind=vs len=1200 spv_words=412"
         "bitters-shader: ok kind=ps len=980 spv_words=310"
         "bitters-shader: compileDxbcToSpirv failed (UnsupportedOpcode) stage=ps kind=ps len=4096 op=148 optype=0 repr=0 nc=0"
@@ -426,9 +426,9 @@ let runSelfTest () =
         "bitters-cs: recordDispatch #2 FAILED err=MissingShader grp=(8,8,1)"
         "bitters-present-gpu #14: ok"
         "bitters-frame-probe #14: mean_luma=42 nonblack_pct=88 bright_pct=12 buckets=95 frame_draws=120"
-        "vodka-gl: SwapBuffers #3 hdc=0x100 win=0x200 (1920x1080)"
-        "vodka-seh: sig=11 #1 fault=0x10 rip=0x140001000 rsp=0x7ff000"
-        "vodka-seh: unhandled sig=11 code=1 err=0x4 veh=1 cr2=0x0 fault=0x0 rip=0x140123456(Game.exe+0x123456) ret0=0x140100000(Game.exe+0x100000) rsp=0x7fff00 rax=0x0 rcx=0x0 rdx=0x0 r8=0x0 last_thunk=D3D11CreateDevice"
+        "shochu-gl: SwapBuffers #3 hdc=0x100 win=0x200 (1920x1080)"
+        "shochu-seh: sig=11 #1 fault=0x10 rip=0x140001000 rsp=0x7ff000"
+        "shochu-seh: unhandled sig=11 code=1 err=0x4 veh=1 cr2=0x0 fault=0x0 rip=0x140123456(Game.exe+0x123456) ret0=0x140100000(Game.exe+0x100000) rsp=0x7fff00 rax=0x0 rcx=0x0 rdx=0x0 r8=0x0 last_thunk=D3D11CreateDevice"
     ]
 
     let r = analyzeLines 5 sample
