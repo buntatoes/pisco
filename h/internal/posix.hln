@@ -23,7 +23,12 @@ extern "C" def c_ioctl_u64(fd: I32, req: U64, arg: Ptr[U64]) -> I32 = "ioctl"
 extern "C" def c_uname(buf: Ptr[U8]) -> I32 = "uname"
 extern "C" def c_getrlimit(res: I32, rlim: Ptr[U64]) -> I32 = "getrlimit"
 extern "C" def c_sysconf(name: I32) -> I64 = "sysconf"
+@[cfg(not(os = "freebsd"))]
 extern "C" def c_sched_getaffinity(pid: I32, cpusetsize: Usize, mask: Ptr[U8]) -> I32 = "sched_getaffinity"
+@[cfg(os = "freebsd")]
+extern "C" def c_cpuset_getaffinity(level: I32, which: I32, id: I64, setsize: Usize, mask: Ptr[U8]) -> I32 = "cpuset_getaffinity"
+@[cfg(os = "freebsd")]
+extern "C" c_environ: Ptr[Ptr[U8]?] = "environ"
 extern "C" def c_fork() -> I32 = "fork"
 extern "C" def c_execve(p: Ptr[U8], argv: Ptr[Ptr[U8]?], envp: Ptr[Ptr[U8]?]) -> I32 = "execve"
 extern "C" def c_chdir(p: Ptr[U8]) -> I32 = "chdir"
@@ -36,7 +41,10 @@ extern "C" def c_waitpid(pid: I32, status: Ptr[I32], options: I32) -> I32 = "wai
 extern "C" def c_kill(pid: I32, sig: I32) -> I32 = "kill"
 extern "C" def c_getpid() -> I32 = "getpid"
 extern "C" def c_getppid() -> I32 = "getppid"
+@[cfg(not(os = "freebsd"))]
 extern "C" def c_prctl(option: I32, arg2: U64, arg3: U64, arg4: U64, arg5: U64) -> I32 = "prctl"
+@[cfg(os = "freebsd")]
+extern "C" def c_procctl(idtype: I32, id: I64, cmd: I32, data: Ptr[Void]?) -> I32 = "procctl"
 extern "C" def c_exit_raw(code: I32) -> Void = "_exit"
 extern "C" def c_mkdtemp(tmpl: Ptr[U8]) -> Ptr[U8]? = "mkdtemp"
 
@@ -49,13 +57,28 @@ const w_ok: I32 = 2
 const o_rdonly: I32 = 0
 const o_wronly: I32 = 1
 const o_rdwr: I32 = 2
+@[cfg(os = "freebsd")]
+const o_creat: I32 = 512
+@[cfg(not(os = "freebsd"))]
 const o_creat: I32 = 64
+@[cfg(os = "freebsd")]
+const o_excl: I32 = 2048
+@[cfg(not(os = "freebsd"))]
 const o_excl: I32 = 128
+@[cfg(os = "freebsd")]
+const o_trunc: I32 = 1024
+@[cfg(not(os = "freebsd"))]
 const o_trunc: I32 = 512
+@[cfg(os = "freebsd")]
+const o_append: I32 = 8
+@[cfg(not(os = "freebsd"))]
 const o_append: I32 = 1024
 
 const f_getfl: I32 = 3
 const f_setfl: I32 = 4
+@[cfg(os = "freebsd")]
+const o_nonblock: I32 = 4
+@[cfg(not(os = "freebsd"))]
 const o_nonblock: I32 = 2048
 
 const pollin: U16 = 1
@@ -65,7 +88,13 @@ const sigkill: I32 = 9
 const sigterm: I32 = 15
 const pr_set_pdeathsig: I32 = 1
 
+@[cfg(os = "freebsd")]
+const rlimit_nofile: I32 = 8
+@[cfg(not(os = "freebsd"))]
 const rlimit_nofile: I32 = 7
+@[cfg(os = "freebsd")]
+const sc_nprocessors_onln: I32 = 58
+@[cfg(not(os = "freebsd"))]
 const sc_nprocessors_onln: I32 = 84
 
 const s_ifmt: U32 = 0xF000
@@ -98,6 +127,19 @@ struct StatInfo
   end
 end
 
+@[cfg(os = "freebsd")]
+def decode_stat_buf(buf: Slice[U8]) -> StatInfo
+  # FreeBSD 15 x86_64 struct stat field offsets
+  dev = binary.get_u64_le(buf, 0)
+  ino = binary.get_u64_le(buf, 8)
+  mode = binary.get_u16_le(buf, 24).to_u32
+  size = binary.get_u64_le(buf, 112).to_i64
+  mtime_sec = binary.get_u64_le(buf, 64).to_i64
+  mtime_nsec = binary.get_u64_le(buf, 72).to_i64
+  StatInfo.new(dev, ino, mode, size, mtime_sec, mtime_nsec)
+end
+
+@[cfg(not(os = "freebsd"))]
 def decode_stat_buf(buf: Slice[U8]) -> StatInfo
   # Linux x86_64 struct stat field offsets
   dev = binary.get_u64_le(buf, 0)
@@ -110,7 +152,7 @@ def decode_stat_buf(buf: Slice[U8]) -> StatInfo
 end
 
 def stat_path(p: String) -> StatInfo?
-  buf = StaticArray[U8, 160].zero()
+  buf = StaticArray[U8, 256].zero()
   if c_stat(p.cstr, buf.as_slice.ptr) != 0
     return nil
   end
@@ -118,7 +160,7 @@ def stat_path(p: String) -> StatInfo?
 end
 
 def lstat_path(p: String) -> StatInfo?
-  buf = StaticArray[U8, 160].zero()
+  buf = StaticArray[U8, 256].zero()
   if c_lstat(p.cstr, buf.as_slice.ptr) != 0
     return nil
   end
@@ -159,6 +201,9 @@ def sync_fs() -> Void
 end
 
 def set_dir_casefold(dir_path: String) -> Void
+  if Target.os != "linux"
+    return
+  end
   fd = c_open(dir_path.cstr, o_rdonly, 0)
   if fd < 0
     return
@@ -182,6 +227,28 @@ def read_proc_text(p: String) -> String?
   end
 end
 
+@[cfg(os = "freebsd")]
+def read_os_env() -> StrMap
+  env_map = StrMap.new()
+  base = c_environ
+  i: Usize = 0
+  while base[i] != nil
+    p = base[i]
+    if p != nil
+      entry = String.from_cstr(p)
+      eq = str.index_of(entry, "=")
+      if eq != nil
+        k = entry.slice(0, eq).to_string
+        v = entry.slice(eq + 1, entry.len).to_string
+        env_map.set(k, v)
+      end
+    end
+    i += 1
+  end
+  env_map
+end
+
+@[cfg(not(os = "freebsd"))]
 def read_os_env() -> StrMap
   env_map = StrMap.new()
   res = fs.read_bytes("/proc/self/environ")
@@ -260,6 +327,21 @@ def read_cstr_field(buf: Slice[U8], off: Usize, max_len: Usize) -> String
   buf.slice(off, off + end_i).to_string
 end
 
+@[cfg(os = "freebsd")]
+def uname_string() -> String
+  buf = StaticArray[U8, 1280].zero()
+  if c_uname(buf.as_slice.ptr) != 0
+    return ""
+  end
+  sl = buf.as_slice
+  sysname = read_cstr_field(sl, 0, 256)
+  release = read_cstr_field(sl, 512, 256)
+  version = read_cstr_field(sl, 768, 256)
+  machine = read_cstr_field(sl, 1024, 256)
+  "#{sysname} #{release} #{version} #{machine}"
+end
+
+@[cfg(not(os = "freebsd"))]
 def uname_string() -> String
   buf = StaticArray[U8, 400].zero()
   if c_uname(buf.as_slice.ptr) != 0
@@ -273,9 +355,19 @@ def uname_string() -> String
   "#{sysname} #{release} #{version} #{machine}"
 end
 
+@[cfg(os = "freebsd")]
+def query_cpu_affinity_mask(mask: Slice[U8]) -> I32
+  c_cpuset_getaffinity(3, 2, -1, mask.len, mask.ptr)
+end
+
+@[cfg(not(os = "freebsd"))]
+def query_cpu_affinity_mask(mask: Slice[U8]) -> I32
+  c_sched_getaffinity(0, mask.len, mask.ptr)
+end
+
 def get_current_cpu_affinity() -> String
   mask = StaticArray[U8, 128].zero()
-  if c_sched_getaffinity(0, 128, mask.as_slice.ptr) != 0
+  if query_cpu_affinity_mask(mask.as_slice) != 0
     return ""
   end
   cpus = Array[I64].new()
@@ -388,6 +480,17 @@ def poll_fd_readable(fd: I32, timeout_ms: I32) -> Bool
   r > 0
 end
 
+@[cfg(os = "freebsd")]
+def set_pdeathsig_raw(sig: I32) -> Void
+  sig_val: I32 = sig
+  _ = c_procctl(0, 0, 11, bitcast[Ptr[Void]?](&sig_val))
+end
+
+@[cfg(not(os = "freebsd"))]
+def set_pdeathsig_raw(sig: I32) -> Void
+  _ = c_prctl(pr_set_pdeathsig, sig.to_u64, 0, 0, 0)
+end
+
 def exec_child_raw(
   prog: String,
   argv: Array[String],
@@ -400,7 +503,7 @@ def exec_child_raw(
   stderr_fd: I32
 ) -> Void
   if pdeathsig > 0
-    _ = c_prctl(pr_set_pdeathsig, pdeathsig.to_u64, 0, 0, 0)
+    set_pdeathsig_raw(pdeathsig)
     if parent_pid > 0 and c_getppid() != parent_pid
       c_exit_raw(1)
     end

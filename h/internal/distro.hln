@@ -16,6 +16,7 @@ enum Family
   fedora
   opensuse
   solus
+  freebsd
 end
 
 def family_name(f: Family) -> String
@@ -30,6 +31,8 @@ def family_name(f: Family) -> String
     "opensuse"
   when .solus
     "solus"
+  when .freebsd
+    "freebsd"
   else
     "other"
   end
@@ -165,6 +168,22 @@ def all_nvidia_wine_dirs() -> Array[String]
   ]
 end
 
+def freebsd_lib64_dirs() -> Array[String]
+  ["/usr/local/lib", "/usr/lib"]
+end
+
+def freebsd_lib32_dirs() -> Array[String]
+  ["/usr/local/lib32", "/usr/lib32"]
+end
+
+def freebsd_vulkan_icd_dirs() -> Array[String]
+  ["/usr/local/share/vulkan/icd.d", "/etc/vulkan/icd.d"]
+end
+
+def freebsd_nvidia_wine_dirs() -> Array[String]
+  ["/usr/local/lib/nvidia/wine", "/usr/local/lib/nvidia"]
+end
+
 def all_lib64_dirs() -> Array[String]
   ["/usr/lib64", "/usr/lib/x86_64-linux-gnu", "/usr/lib"]
 end
@@ -213,6 +232,8 @@ struct Info
       opensuse_lib64_dirs()
     when .solus
       solus_lib64_dirs()
+    when .freebsd
+      freebsd_lib64_dirs()
     else
       all_lib64_dirs()
     end
@@ -230,6 +251,8 @@ struct Info
       opensuse_lib32_dirs()
     when .solus
       solus_lib32_dirs()
+    when .freebsd
+      freebsd_lib32_dirs()
     else
       all_lib32_dirs()
     end
@@ -247,6 +270,8 @@ struct Info
       opensuse_vulkan_icd_dirs()
     when .solus
       solus_vulkan_icd_dirs()
+    when .freebsd
+      freebsd_vulkan_icd_dirs()
     else
       all_vulkan_icd_dirs()
     end
@@ -264,6 +289,8 @@ struct Info
       opensuse_nvidia_wine_dirs()
     when .solus
       solus_nvidia_wine_dirs()
+    when .freebsd
+      freebsd_nvidia_wine_dirs()
     else
       all_nvidia_wine_dirs()
     end
@@ -281,6 +308,8 @@ struct Info
       "lib64=/usr/lib64 lib32=/usr/lib icd=/usr/share/vulkan/icd.d"
     when .solus
       "stateless lib64=/usr/lib64 lib32=/usr/lib32 icd=/usr/share/defaults/etc/vulkan/icd.d:/usr/lib64/vulkan/icd.d:/usr/lib32/vulkan/icd.d"
+    when .freebsd
+      "lib64=/usr/local/lib:/usr/lib lib32=/usr/local/lib32 icd=/usr/local/share/vulkan/icd.d"
     else
       "lib64=/usr/lib64:/usr/lib/x86_64-linux-gnu:/usr/lib lib32=/usr/lib32:/usr/lib/i386-linux-gnu"
     end
@@ -390,6 +419,9 @@ def detect_in_paths(paths: Array[String]) -> Info
 end
 
 def detect() -> Info
+  if Target.os == "freebsd"
+    return Info.new(Family.freebsd, "freebsd", "FreeBSD", false)
+  end
   detect_in_paths(default_os_release_paths())
 end
 

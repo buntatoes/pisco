@@ -46,7 +46,8 @@ def host_gst_plugin_dirs64() -> Array[String]
     "/usr/lib/gstreamer-1.0",
     "/usr/lib64/gstreamer-1.0",
     "/usr/lib/x86_64-linux-gnu/gstreamer-1.0",
-    "/usr/lib/aarch64-linux-gnu/gstreamer-1.0"
+    "/usr/lib/aarch64-linux-gnu/gstreamer-1.0",
+    "/usr/local/lib/gstreamer-1.0"
   ]
 end
 
@@ -2135,6 +2136,9 @@ class Session
       @env_map.set("ORIG_" + ld_path_var, @orig_env.get(ld_path_var) ?? "")
     end
     ld_lib_path = "#{proton.lib_dir}x86_64-linux-gnu:#{proton.lib_dir}aarch64-linux-gnu:#{proton.lib_dir}i386-linux-gnu"
+    if Target.os == "freebsd"
+      ld_lib_path = "#{proton.lib_dir}:/usr/local/lib"
+    end
     prepend_env(@env_map, ld_path_var, ld_lib_path, ":")
 
     @host_distro = distro.detect()
@@ -2145,7 +2149,7 @@ class Session
       if !@env_map.has("STEAM_COMPAT_CLIENT_INSTALL_PATH")
         @env_map.set("STEAM_COMPAT_CLIENT_INSTALL_PATH", detected_steam)
       end
-      if !steamrt.host_steam_runtime_disabled(@env_map)
+      if Target.os != "freebsd" and !steamrt.host_steam_runtime_disabled(@env_map)
         steam_libs = steamrt.discover_local_steam_lib_dirs_for_distro(detected_steam, @solus_lsi_active)
         if steam_libs.len > 0
           append_env(@env_map, ld_path_var, steam_libs, ":")

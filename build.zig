@@ -101,7 +101,9 @@ pub fn build(b: *std.Build) void {
             h_mod.addObjectFile(.{ .cwd_relative = h_rt_obj });
             h_mod.linkSystemLibrary("m", .{});
             h_mod.linkSystemLibrary("pthread", .{});
-            h_mod.linkSystemLibrary("dl", .{});
+            if (target.result.os.tag != .freebsd) {
+                h_mod.linkSystemLibrary("dl", .{});
+            }
 
             const h_exe = b.addExecutable(.{
                 .name = hb.name,
