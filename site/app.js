@@ -13,23 +13,16 @@
     apiFilter: "all",
     searchQuery: "",
     branch: "Pisco_Stable",
-    fxEnabled: localStorage.getItem("pisco_fx") !== "off",
     wasm: null,
     activeFlags: new Set(
       DATA.launchFlags.filter((f) => f.defaultOn).map((f) => f.key)
     ),
     fpsLimit: "60",
-    pointer: { x: 0.5, y: 0.42 },
-    pulse: { x: 0.5, y: 0.5, age: 9.0 },
   };
 
   const els = {
-    canvas: document.getElementById("wasm-backdrop"),
     edgePill: document.getElementById("edge-pill"),
     edgeLabel: document.getElementById("edge-label"),
-    wasmPill: document.getElementById("wasm-pill"),
-    wasmLabel: document.getElementById("wasm-label"),
-    backdropToggle: document.getElementById("backdrop-toggle"),
     themeToggle: document.getElementById("theme-toggle"),
     kpiTracked: document.getElementById("kpi-tracked"),
     kpiPlayable: document.getElementById("kpi-playable"),
@@ -163,95 +156,11 @@
         memory: instance.exports.memory,
         byteLength: bytes.byteLength,
       };
-      const kb = (bytes.byteLength / 1024).toFixed(1);
-      els.wasmLabel.textContent = `WASM: READY (${kb} KB)`;
-      els.wasmPill.classList.add("is-live");
       runLogInspector();
       renderTable();
     } catch (_) {
-      els.wasmLabel.textContent = "WASM: JS FALLBACK";
+      // JS fallback remains active.
     }
-  }
-
-  function startBackdropLoop() {
-    const canvas = els.canvas;
-    const ctx = canvas.getContext("2d");
-    const offscreen = document.createElement("canvas");
-    const W = 128;
-    const H = 72;
-    offscreen.width = W;
-    offscreen.height = H;
-    const offCtx = offscreen.getContext("2d");
-    const imgData = offCtx.createImageData(W, H);
-
-    let last = performance.now();
-    let elapsed = 0;
-
-    function resize() {
-      canvas.width = window.innerWidth;
-      canvas.height = window.innerHeight;
-    }
-    resize();
-    window.addEventListener("resize", resize);
-
-    window.addEventListener(
-      "pointermove",
-      (ev) => {
-        state.pointer.x = ev.clientX / Math.max(1, window.innerWidth);
-        state.pointer.y = ev.clientY / Math.max(1, window.innerHeight);
-      },
-      { passive: true }
-    );
-
-    window.addEventListener(
-      "pointerdown",
-      (ev) => {
-        state.pulse.x = ev.clientX / Math.max(1, window.innerWidth);
-        state.pulse.y = ev.clientY / Math.max(1, window.innerHeight);
-        state.pulse.age = 0;
-      },
-      { passive: true }
-    );
-
-    function frame(now) {
-      const dt = Math.min(0.05, (now - last) / 1000);
-      last = now;
-
-      if (!state.fxEnabled) {
-        ctx.clearRect(0, 0, canvas.width, canvas.height);
-        requestAnimationFrame(frame);
-        return;
-      }
-
-      elapsed += dt;
-      if (state.pulse.age < 2.2) state.pulse.age += dt;
-
-      if (state.wasm) {
-        const { exports, memory } = state.wasm;
-        const isDark = document.documentElement.getAttribute("data-theme") !== "light" ? 1 : 0;
-        exports.render_field(
-          W,
-          H,
-          elapsed,
-          state.pointer.x,
-          state.pointer.y,
-          state.pulse.x,
-          state.pulse.y,
-          state.pulse.age,
-          isDark
-        );
-        const ptr = exports.get_frame_ptr();
-        const bytes = new Uint8ClampedArray(memory.buffer, ptr, W * H * 4);
-        imgData.data.set(bytes);
-        offCtx.putImageData(imgData, 0, 0);
-        ctx.imageSmoothingEnabled = true;
-        ctx.drawImage(offscreen, 0, 0, canvas.width, canvas.height);
-      }
-
-      requestAnimationFrame(frame);
-    }
-
-    requestAnimationFrame(frame);
   }
 
   function updateKpis() {
@@ -274,7 +183,7 @@
     const buttons = order
       .filter((key) => key === "all" || counts[key])
       .map((key) => {
-        const label = key === "all" ? `ALL (${counts.all})` : `${key.toUpperCase()} (${counts[key]})`;
+        const label = key === "all" ? `All (${counts.all})` : `${key} (${counts[key]})`;
         const active = state.statusFilter === key ? "is-active" : "";
         return `<button type="button" class="filter-btn ${active}" data-status="${escapeHtml(key)}">${escapeHtml(label)}</button>`;
       });
@@ -327,8 +236,8 @@
         const sc = statusClass(game.status);
         const exe = game.executables && game.executables.length ? game.executables.join(", ") : "Profile pending";
         const parity = game.tier3Parity
-          ? `<span class="parity-tag synced">4-REPO TIER 3</span>`
-          : `<span class="parity-tag">TRACKED</span>`;
+          ? `<span class="parity-tag synced">Tier 3</span>`
+          : `<span class="parity-tag">Core</span>`;
 
         return `
           <tr data-appid="${escapeHtml(game.appid)}" tabindex="0">
@@ -471,12 +380,12 @@
     if (stats.engineMask & (1 << 6)) engines.push("D3D9");
 
     const cards = [
-      { label: "LINES", val: stats.lines },
-      { label: "ERRORS / SEH", val: stats.errors },
-      { label: "STUBS / FIXME", val: stats.stubs },
-      { label: "BITTERS GPU", val: stats.bitters },
-      { label: "SHOCHU WIN32", val: stats.shochu },
-      { label: "MAX FRAME #", val: stats.maxFrame },
+      { label: "Lines", val: stats.lines },
+      { label: "Errors", val: stats.errors },
+      { label: "Stubs", val: stats.stubs },
+      { label: "Bitters", val: stats.bitters },
+      { label: "Shochu", val: stats.shochu },
+      { label: "Max frame", val: stats.maxFrame },
     ];
 
     els.logMetrics.innerHTML = cards
@@ -491,13 +400,13 @@
       .join("");
 
     if (stats.health === 0) {
-      els.logVerdict.textContent = "Paste a log or select a sample to run WASM inspection.";
+      els.logVerdict.textContent = "Paste a log or load a file to inspect it.";
     } else if (stats.health === 3) {
-      els.logVerdict.textContent = `FAULT DETECTED: ${stats.errors} error/SEH hit(s) across ${stats.lines} lines. Detected: ${engines.join(", ") || "Unknown"}. Open an issue with scrubbed logs.`;
+      els.logVerdict.textContent = `${stats.errors} error/SEH hit(s) across ${stats.lines} lines (${engines.join(", ") || "Unknown"}).`;
     } else if (stats.health === 2) {
-      els.logVerdict.textContent = `BRING-UP TRACE: ${stats.stubs} unimplemented/fixme stub(s), ${stats.maxFrame} presented frame(s). Detected: ${engines.join(", ") || "Unknown"}.`;
+      els.logVerdict.textContent = `${stats.stubs} unimplemented/fixme stub(s), ${stats.maxFrame} frame(s) presented (${engines.join(", ") || "Unknown"}).`;
     } else {
-      els.logVerdict.textContent = `CLEAN TRACE: 0 fatal errors, ${stats.maxFrame} presented frame(s), ${stats.audio} audio hit(s). Detected: ${engines.join(", ") || "Unknown"}.`;
+      els.logVerdict.textContent = `0 fatal errors, ${stats.maxFrame} frame(s) presented, ${stats.audio} audio hit(s) (${engines.join(", ") || "Unknown"}).`;
     }
   }
 
@@ -548,7 +457,7 @@
   }
 
   async function openDrawer(game) {
-    els.drawerEyebrow.textContent = `STEAM APPID ${game.appid} // ${game.api}`;
+    els.drawerEyebrow.textContent = `AppID ${game.appid} · ${game.api}`;
     els.drawerTitle.textContent = game.title;
     els.drawerSteamLink.href = `https://store.steampowered.com/app/${game.appid}`;
     els.drawerSteamDbLink.href = `https://steamdb.info/app/${game.appid}/`;
@@ -563,28 +472,28 @@
       <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;">
         <span class="status-badge ${sc}">${escapeHtml(game.status)}</span>
         <span class="parity-tag">${escapeHtml(game.engine)}</span>
-        ${game.tier3Parity ? '<span class="parity-tag synced">4-REPO TIER 3 PARITY</span>' : ""}
+        ${game.tier3Parity ? '<span class="parity-tag synced">Tier 3 parity</span>' : ""}
       </div>
 
       <div class="code-box">
-        <div class="code-box-head"><span>VERIFICATION NOTES</span></div>
+        <div class="code-box-head"><span>Notes</span></div>
         <pre>${escapeHtml(game.notes)}</pre>
       </div>
 
       <div class="code-box">
-        <div class="code-box-head"><span>PISCO-REGRESS GATE</span></div>
+        <div class="code-box-head"><span>Regression gate</span></div>
         <pre>${escapeHtml(game.regressGate || "Tracked in SUPPORTED_GAMES.md")}</pre>
       </div>
 
       <div>
-        <p class="eyebrow">3-TIER PROFILE RESOLUTION</p>
+        <p class="drawer-section-label">Compatibility profile</p>
         <div class="tier-list">${buildTierRows(game)}</div>
       </div>
 
       <div class="code-box">
         <div class="code-box-head">
-          <span>DEBUG LAUNCH COMMAND</span>
-          <button type="button" class="btn small" id="drawer-copy-cmd">COPY</button>
+          <span>Debug launch command</span>
+          <button type="button" class="btn small" id="drawer-copy-cmd">Copy</button>
         </div>
         <pre>PISCO_LOG=1 BITTERS_TRACE=1 %command%</pre>
       </div>
@@ -594,8 +503,8 @@
     if (copyBtn) {
       copyBtn.addEventListener("click", () => {
         navigator.clipboard?.writeText("PISCO_LOG=1 BITTERS_TRACE=1 %command%");
-        copyBtn.textContent = "COPIED";
-        setTimeout(() => (copyBtn.textContent = "COPY"), 1200);
+        copyBtn.textContent = "Copied";
+        setTimeout(() => (copyBtn.textContent = "Copy"), 1200);
       });
     }
 
@@ -691,7 +600,7 @@
   }
 
   async function syncFromEdge(forceRefresh) {
-    els.edgeLabel.textContent = "SYNCING...";
+    els.edgeLabel.textContent = "Syncing...";
     const branch = state.branch;
     try {
       const url = `/api/tracker?branch=${encodeURIComponent(branch)}${forceRefresh ? "&refresh=1" : ""}`;
@@ -718,7 +627,7 @@
         state.stackMeta = nextMeta;
       }
 
-      els.edgeLabel.textContent = `LIVE SYNC // ${data.colo || "ONLINE"}`;
+      els.edgeLabel.textContent = `Live (${branch})`;
       els.edgePill.classList.add("is-live");
     } catch (_) {
       try {
@@ -728,11 +637,11 @@
         const parsed = parseMarkdownClientFallback(await ghRes.text());
         if (parsed.games.length > 0) {
           state.games = mergeGames(parsed.games);
-          els.edgeLabel.textContent = `GITHUB LIVE // ${branch}`;
+          els.edgeLabel.textContent = `GitHub (${branch})`;
           els.edgePill.classList.add("is-live");
         }
       } catch (__) {
-        els.edgeLabel.textContent = "SNAPSHOT // BUNDLED";
+        els.edgeLabel.textContent = "Snapshot";
         els.edgePill.classList.remove("is-live");
       }
     }
@@ -744,22 +653,20 @@
     renderStack();
   }
 
+  function updateThemeButton() {
+    const curr = document.documentElement.getAttribute("data-theme") === "light" ? "light" : "dark";
+    els.themeToggle.textContent = curr === "dark" ? "Light" : "Dark";
+  }
+
   function bindEvents() {
+    updateThemeButton();
     els.themeToggle.addEventListener("click", () => {
       const curr = document.documentElement.getAttribute("data-theme") === "light" ? "light" : "dark";
       const next = curr === "dark" ? "light" : "dark";
       document.documentElement.setAttribute("data-theme", next);
+      updateThemeButton();
       try {
         localStorage.setItem("pisco_theme", next);
-      } catch (_) {}
-    });
-
-    els.backdropToggle.textContent = state.fxEnabled ? "FX: ON" : "FX: OFF";
-    els.backdropToggle.addEventListener("click", () => {
-      state.fxEnabled = !state.fxEnabled;
-      els.backdropToggle.textContent = state.fxEnabled ? "FX: ON" : "FX: OFF";
-      try {
-        localStorage.setItem("pisco_fx", state.fxEnabled ? "on" : "off");
       } catch (_) {}
     });
 
@@ -782,14 +689,14 @@
 
     els.copyLaunchBtn.addEventListener("click", () => {
       navigator.clipboard?.writeText(els.launchCmdOut.textContent);
-      els.copyLaunchBtn.textContent = "COPIED";
-      setTimeout(() => (els.copyLaunchBtn.textContent = "COPY"), 1200);
+      els.copyLaunchBtn.textContent = "Copied";
+      setTimeout(() => (els.copyLaunchBtn.textContent = "Copy"), 1200);
     });
 
     els.copyJsonBtn.addEventListener("click", () => {
       navigator.clipboard?.writeText(els.launchJsonOut.textContent);
-      els.copyJsonBtn.textContent = "COPIED";
-      setTimeout(() => (els.copyJsonBtn.textContent = "COPY"), 1200);
+      els.copyJsonBtn.textContent = "Copied";
+      setTimeout(() => (els.copyJsonBtn.textContent = "Copy"), 1200);
     });
 
     document.querySelectorAll("button[data-sample]").forEach((btn) => {
@@ -828,7 +735,6 @@
     renderFlagBuilder();
     runLogInspector();
     bindEvents();
-    startBackdropLoop();
     initWasm();
     syncFromEdge(false);
   }

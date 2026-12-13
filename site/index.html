@@ -3,19 +3,18 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>pisco.lol — Pisco Compatibility &amp; Game Tracker</title>
-  <meta name="description" content="Live game compatibility tracker, 3-tier profile inspector, launch option builder, and WebAssembly log analyzer for Pisco on FreeBSD x86_64.">
-  <meta name="theme-color" content="#b50101">
+  <title>pisco.lol — Pisco Compatibility Tracker</title>
+  <meta name="description" content="Game compatibility tracker, 3-tier profile map, launch option builder, and log analyzer for Pisco on FreeBSD x86_64.">
+  <meta name="theme-color" content="#9e1b32">
   <link rel="canonical" href="https://pisco.lol/">
-  <link rel="icon" href="/favicon.svg" type="image/svg+xml">
   <link rel="icon" href="/assets/pisco-logo.png" type="image/png">
   <link rel="apple-touch-icon" href="/assets/pisco-logo.png">
   <meta property="og:type" content="website">
   <meta property="og:locale" content="en_US">
   <meta property="og:site_name" content="pisco.lol">
   <meta property="og:url" content="https://pisco.lol/">
-  <meta property="og:title" content="pisco.lol — Pisco Compatibility &amp; Game Tracker">
-  <meta property="og:description" content="Game compatibility status, 3-tier profile mapping, and WASM log inspection for the Pisco Windows compatibility tool on FreeBSD.">
+  <meta property="og:title" content="pisco.lol — Pisco Compatibility Tracker">
+  <meta property="og:description" content="Game compatibility status, 3-tier profile mapping, and log inspection for Pisco on FreeBSD.">
   <meta property="og:image" content="https://pisco.lol/assets/og-card.png">
   <meta property="og:image:secure_url" content="https://pisco.lol/assets/og-card.png">
   <meta property="og:image:type" content="image/png">
@@ -24,13 +23,13 @@
   <meta property="og:image:alt" content="pisco.lol FreeBSD Windows and Steam Play compatibility tracker">
   <meta name="twitter:card" content="summary_large_image">
   <meta name="twitter:url" content="https://pisco.lol/">
-  <meta name="twitter:title" content="pisco.lol — Pisco Compatibility &amp; Game Tracker">
-  <meta name="twitter:description" content="Game compatibility status, 3-tier profile mapping, and WASM log inspection for the Pisco Windows compatibility tool on FreeBSD.">
+  <meta name="twitter:title" content="pisco.lol — Pisco Compatibility Tracker">
+  <meta name="twitter:description" content="Game compatibility status, 3-tier profile mapping, and log inspection for Pisco on FreeBSD.">
   <meta name="twitter:image" content="https://pisco.lol/assets/og-card.png">
   <meta name="twitter:image:alt" content="pisco.lol FreeBSD Windows and Steam Play compatibility tracker">
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-  <link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500;600;700&family=Space+Grotesk:wght@400;500;600;700&display=swap" rel="stylesheet">
+  <link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500;600&family=IBM+Plex+Sans:wght@400;500;600;700&display=swap" rel="stylesheet">
   <script>
     (function () {
       try {
@@ -44,21 +43,16 @@
   <link rel="stylesheet" href="styles.css">
 </head>
 <body>
-  <canvas id="wasm-backdrop" aria-hidden="true"></canvas>
-
   <header class="topbar">
     <div class="topbar-inner">
       <div class="brand-group">
         <a href="#top" class="brand-link" aria-label="pisco.lol home">
-          <img src="/assets/pisco-logo.png" alt="Pisco logo" width="26" height="26">
-          <span>PISCO.LOL</span>
+          <img src="/assets/pisco-logo.png" alt="Pisco logo" width="24" height="24">
+          <span>pisco.lol</span>
         </a>
-        <span class="pill" id="edge-pill" title="Live GitHub tracker sync status">
-          <span class="pill-dot" aria-hidden="true"></span>
-          <span id="edge-label">SNAPSHOT</span>
-        </span>
-        <span class="pill" id="wasm-pill" title="WebAssembly engine status">
-          <span id="wasm-label">WASM: LOADING</span>
+        <span class="status-pill" id="edge-pill" title="Tracker data source">
+          <span class="status-dot" aria-hidden="true"></span>
+          <span id="edge-label">Snapshot</span>
         </span>
       </div>
 
@@ -70,37 +64,40 @@
       </nav>
 
       <div class="top-actions">
-        <button type="button" class="btn small" id="backdrop-toggle" title="Toggle WASM background animation">FX: ON</button>
-        <button type="button" class="btn small" id="theme-toggle" title="Switch dark or light theme">THEME</button>
+        <button type="button" class="btn small" id="theme-toggle" title="Switch dark or light theme">Light</button>
       </div>
     </div>
   </header>
 
   <main id="top" class="shell">
-    <section class="panel">
+    <section class="panel hero-panel">
       <div class="hero-grid">
         <div>
-          <p class="eyebrow">FREEBSD STEAM PLAY COMPATIBILITY // GITHUB.COM/BUNTATOES/PISCO</p>
           <div class="hero-title-row">
             <img src="/assets/pisco-logo.png" alt="Pisco logo" width="44" height="44">
-            <h1>Pisco Game Tracker</h1>
-            <span class="alpha-tag">EARLY ALPHA</span>
+            <div>
+              <div class="hero-heading-line">
+                <h1>Pisco Compatibility Tracker</h1>
+                <span class="alpha-tag">Early Alpha</span>
+              </div>
+              <p class="hero-sub">FreeBSD x86_64 Windows &amp; Steam Play compatibility tool</p>
+            </div>
           </div>
           <p class="hero-desc">
-            Compatibility tracker for <strong>Pisco</strong>, a clean-room Windows compatibility tool built in <strong>H</strong> and Assembly using <strong>Shochu</strong>, <strong>Bitters</strong>, and <strong>Tonic</strong>. Currently focused on FreeBSD <code>x86_64</code> with AMD RADV as the primary test target.
+            Tracks game status for <strong>Pisco</strong>, a clean-room compatibility stack built in <strong>H</strong> and Assembly with <strong>Shochu</strong>, <strong>Bitters</strong>, and <strong>Tonic</strong>. Primary testing runs on FreeBSD <code>x86_64</code> with AMD RADV.
           </p>
           <div class="hero-actions">
-            <a class="btn primary" href="https://github.com/buntatoes/pisco" target="_blank" rel="noopener noreferrer">GITHUB REPO ↗</a>
-            <a class="btn" href="https://github.com/buntatoes/pisco/releases" target="_blank" rel="noopener noreferrer">RELEASES ↗</a>
-            <a class="btn" href="https://github.com/buntatoes/pisco/issues/new" target="_blank" rel="noopener noreferrer">REPORT A GAME ↗</a>
-            <a class="btn" href="https://buntatoes.dev" target="_blank" rel="noopener noreferrer">BUNTATOES.DEV ↗</a>
+            <a class="btn primary" href="https://github.com/buntatoes/pisco" target="_blank" rel="noopener noreferrer">GitHub</a>
+            <a class="btn" href="https://github.com/buntatoes/pisco/releases" target="_blank" rel="noopener noreferrer">Releases</a>
+            <a class="btn" href="https://github.com/buntatoes/pisco/issues/new" target="_blank" rel="noopener noreferrer">Report a game</a>
+            <a class="btn" href="https://buntatoes.dev" target="_blank" rel="noopener noreferrer">buntatoes.dev</a>
           </div>
         </div>
 
         <div class="kpi-grid" aria-label="Compatibility summary">
           <div class="kpi-card">
             <span class="kpi-val" id="kpi-tracked">8</span>
-            <span class="kpi-label">Tracked Titles</span>
+            <span class="kpi-label">Tracked</span>
           </div>
           <div class="kpi-card">
             <span class="kpi-val playable" id="kpi-playable">1</span>
@@ -112,7 +109,7 @@
           </div>
           <div class="kpi-card">
             <span class="kpi-val accent" id="kpi-roadmap">10</span>
-            <span class="kpi-label">Queued Roadmap</span>
+            <span class="kpi-label">Planned</span>
           </div>
         </div>
       </div>
@@ -120,21 +117,21 @@
 
     <section class="panel" id="tracker">
       <div class="sec-head">
-        <div>
-          <p class="eyebrow">COMPATIBILITY MATRIX // SUPPORTED_GAMES.MD</p>
-          <h2>Tracked Titles <span class="mono" id="visible-count">(8)</span></h2>
+        <div class="sec-title-group">
+          <h2>Tracked Titles <span class="count-muted" id="visible-count">(8)</span></h2>
+          <p class="sec-sub">Synced from <code>docs/SUPPORTED_GAMES.md</code>. Select any row for profile details.</p>
         </div>
         <div class="sec-actions">
           <select id="branch-select" aria-label="GitHub branch">
-            <option value="Pisco_Stable">BRANCH: Pisco_Stable</option>
-            <option value="Pisco_unstable">BRANCH: Pisco_unstable</option>
+            <option value="Pisco_Stable">Pisco_Stable</option>
+            <option value="Pisco_unstable">Pisco_unstable</option>
           </select>
-          <button type="button" class="btn small" id="sync-btn">SYNC EDGE</button>
+          <button type="button" class="btn small" id="sync-btn">Refresh</button>
         </div>
       </div>
 
       <p class="platform-banner">
-        <strong>Test Environment:</strong> FreeBSD <code>x86_64</code> primary target (AMD Ryzen + Radeon RX 7900 XT / Mesa RADV). NVIDIA and Intel drivers are experimental. Online kernel/user anti-cheat games are unsupported. Click any title row to inspect its 3-tier profile and Steam metadata.
+        <strong>Test environment:</strong> FreeBSD <code>x86_64</code> (AMD Ryzen + Radeon RX 7900 XT / Mesa RADV). NVIDIA and Intel drivers are experimental; online anti-cheat games are unsupported.
       </p>
 
       <div class="toolbar">
@@ -142,15 +139,15 @@
 
         <div class="search-controls">
           <select id="api-filter" aria-label="Filter by graphics API">
-            <option value="all">API: ALL</option>
-            <option value="D3D11">API: D3D11</option>
-            <option value="D3D12">API: D3D12</option>
-            <option value="OpenGL">API: OpenGL</option>
+            <option value="all">All APIs</option>
+            <option value="D3D11">D3D11</option>
+            <option value="D3D12">D3D12</option>
+            <option value="OpenGL">OpenGL</option>
           </select>
           <input
             id="game-search"
             type="search"
-            placeholder="WASM search: title, AppID, engine..."
+            placeholder="Filter by title, AppID, engine..."
             aria-label="Search tracked games"
           >
         </div>
@@ -160,12 +157,12 @@
         <table class="tracker-table">
           <thead>
             <tr>
-              <th>TITLE / EXECUTABLE</th>
-              <th>APPID</th>
-              <th>ENGINE / API</th>
-              <th>STATUS</th>
-              <th>3-TIER</th>
-              <th>NOTES</th>
+              <th>Title</th>
+              <th>AppID</th>
+              <th>Engine</th>
+              <th>Status</th>
+              <th>Profile</th>
+              <th>Notes</th>
             </tr>
           </thead>
           <tbody id="games-tbody"></tbody>
@@ -176,22 +173,20 @@
     <section class="split-grid" id="roadmap">
       <div class="panel">
         <div class="sec-head">
-          <div>
-            <p class="eyebrow">UPCOMING TARGETS</p>
-            <h2>Planned Roadmap</h2>
+          <div class="sec-title-group">
+            <h2>Planned Roadmap <span class="count-muted" id="roadmap-count">(10)</span></h2>
+            <p class="sec-sub">Upcoming titles queued for bring-up.</p>
           </div>
-          <span class="mono" id="roadmap-count">(10)</span>
         </div>
         <div class="chip-grid" id="roadmap-grid"></div>
       </div>
 
       <div class="panel">
         <div class="sec-head">
-          <div>
-            <p class="eyebrow">PISCO-REGRESS // BRING-UP CATALOG</p>
-            <h2>Regression Targets</h2>
+          <div class="sec-title-group">
+            <h2>Regression Targets <span class="count-muted" id="regress-count">(9)</span></h2>
+            <p class="sec-sub">Catalog verified by <code>pisco-regress</code>.</p>
           </div>
-          <span class="mono" id="regress-count">(9)</span>
         </div>
         <div class="chip-grid" id="regress-grid"></div>
       </div>
@@ -199,11 +194,11 @@
 
     <section class="panel" id="stack">
       <div class="sec-head">
-        <div>
-          <p class="eyebrow">3-TIER COMPATIBILITY ARCHITECTURE (GAME → ENGINE → CORE)</p>
-          <h2>Pisco Stack Subsystems</h2>
+        <div class="sec-title-group">
+          <h2>Stack Subsystems</h2>
+          <p class="sec-sub">Layered <code>Game &rarr; Engine &rarr; Core</code> compatibility across repositories.</p>
         </div>
-        <a class="btn small" href="https://github.com/buntatoes/pisco/blob/Pisco_Stable/docs/COMPATIBILITY_ARCHITECTURE.md" target="_blank" rel="noopener noreferrer">ARCHITECTURE DOCS ↗</a>
+        <a class="btn small" href="https://github.com/buntatoes/pisco/blob/Pisco_Stable/docs/COMPATIBILITY_ARCHITECTURE.md" target="_blank" rel="noopener noreferrer">Architecture docs</a>
       </div>
       <div class="stack-grid" id="stack-grid"></div>
     </section>
@@ -211,9 +206,9 @@
     <section class="split-grid" id="tools">
       <div class="panel">
         <div class="sec-head">
-          <div>
-            <p class="eyebrow">LAUNCH OPTIONS &amp; USER_SETTINGS.JSON</p>
-            <h2>Launch Flag Builder</h2>
+          <div class="sec-title-group">
+            <h2>Launch Options</h2>
+            <p class="sec-sub">Build Steam launch flags or a <code>user_settings.json</code> snippet.</p>
           </div>
         </div>
 
@@ -222,15 +217,15 @@
         <div class="code-output-wrap">
           <div class="code-box">
             <div class="code-box-head">
-              <span>STEAM LAUNCH OPTIONS</span>
-              <button type="button" class="btn small" id="copy-launch-btn">COPY</button>
+              <span>Steam launch options</span>
+              <button type="button" class="btn small" id="copy-launch-btn">Copy</button>
             </div>
             <pre id="launch-cmd-out"></pre>
           </div>
           <div class="code-box">
             <div class="code-box-head">
               <span>user_settings.json</span>
-              <button type="button" class="btn small" id="copy-json-btn">COPY</button>
+              <button type="button" class="btn small" id="copy-json-btn">Copy</button>
             </div>
             <pre id="launch-json-out"></pre>
           </div>
@@ -239,15 +234,15 @@
 
       <div class="panel">
         <div class="sec-head">
-          <div>
-            <p class="eyebrow">ZERO-UPLOAD CLIENT ANALYSIS // WASM</p>
-            <h2>Pisco Log Inspector</h2>
+          <div class="sec-title-group">
+            <h2>Log Inspector</h2>
+            <p class="sec-sub">Runs locally in your browser; nothing is uploaded.</p>
           </div>
           <div class="sec-actions">
-            <button type="button" class="btn small" data-sample="balatro">BALATRO</button>
-            <button type="button" class="btn small" data-sample="phasmophobia">PHASMO</button>
-            <button type="button" class="btn small" data-sample="crash">CRASH</button>
-            <label class="btn small" for="log-file-input">LOAD FILE</label>
+            <button type="button" class="btn small" data-sample="balatro">Balatro</button>
+            <button type="button" class="btn small" data-sample="phasmophobia">Phasmo</button>
+            <button type="button" class="btn small" data-sample="crash">Crash</button>
+            <label class="btn small" for="log-file-input">Load file</label>
             <input id="log-file-input" type="file" accept=".log,.txt" hidden>
           </div>
         </div>
@@ -256,11 +251,11 @@
           id="log-input"
           class="log-textarea"
           spellcheck="false"
-          placeholder="Paste PISCO_LOG=1 or BITTERS_TRACE=1 output here, or click a sample above. Analysis runs locally in WebAssembly."
+          placeholder="Paste PISCO_LOG=1 or BITTERS_TRACE=1 output here, or pick a sample above."
         ></textarea>
 
         <div class="log-metrics" id="log-metrics"></div>
-        <div class="log-verdict" id="log-verdict">Paste a log or select a sample to run WASM inspection.</div>
+        <div class="log-verdict" id="log-verdict">Paste a log or load a file to inspect it.</div>
       </div>
     </section>
   </main>
@@ -268,9 +263,9 @@
   <footer class="footer">
     <div class="footer-inner">
       <div class="footer-top">
-        <span>PISCO.LOL // FREEBSD COMPATIBILITY TRACKER</span>
-        <span>Copyright (c) 2026 buntatoes. All rights reserved. // <a href="https://github.com/buntatoes/pisco/blob/Pisco_Stable/LICENSE.BSD-3-Clause" target="_blank" rel="noopener noreferrer">BSD-3-Clause</a></span>
-        <span><a href="https://github.com/buntatoes/pisco" target="_blank" rel="noopener noreferrer">GITHUB.COM/BUNTATOES/PISCO</a></span>
+        <span>pisco.lol &mdash; FreeBSD Compatibility Tracker</span>
+        <span>Copyright (c) 2026 buntatoes. All rights reserved. &middot; <a href="https://github.com/buntatoes/pisco/blob/Pisco_Stable/LICENSE.BSD-3-Clause" target="_blank" rel="noopener noreferrer">BSD-3-Clause</a></span>
+        <span><a href="https://github.com/buntatoes/pisco" target="_blank" rel="noopener noreferrer">github.com/buntatoes/pisco</a></span>
       </div>
       <div class="footer-legal">
         <p>
@@ -287,18 +282,18 @@
   <aside id="game-drawer" class="drawer" role="dialog" aria-modal="true" aria-labelledby="drawer-title" hidden>
     <div class="drawer-head">
       <div>
-        <p class="eyebrow" id="drawer-eyebrow">APPID</p>
+        <p class="drawer-meta" id="drawer-eyebrow">AppID</p>
         <h2 id="drawer-title">Game Title</h2>
       </div>
-      <button type="button" class="btn small" id="drawer-close">ESC // CLOSE</button>
+      <button type="button" class="btn small" id="drawer-close">Close</button>
     </div>
 
     <div class="drawer-body" id="drawer-body"></div>
 
     <div class="drawer-foot">
-      <a class="btn primary" id="drawer-steam-link" href="#" target="_blank" rel="noopener noreferrer">STEAM STORE ↗</a>
-      <a class="btn" id="drawer-steamdb-link" href="#" target="_blank" rel="noopener noreferrer">STEAMDB ↗</a>
-      <a class="btn" id="drawer-issue-link" href="#" target="_blank" rel="noopener noreferrer">REPORT ISSUE ↗</a>
+      <a class="btn primary" id="drawer-steam-link" href="#" target="_blank" rel="noopener noreferrer">Steam Store</a>
+      <a class="btn" id="drawer-steamdb-link" href="#" target="_blank" rel="noopener noreferrer">SteamDB</a>
+      <a class="btn" id="drawer-issue-link" href="#" target="_blank" rel="noopener noreferrer">Report issue</a>
     </div>
   </aside>
 
