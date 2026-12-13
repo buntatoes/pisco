@@ -1,0 +1,285 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="dark">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>pisco.lol — Pisco Compatibility &amp; Game Tracker</title>
+  <meta name="description" content="Live game compatibility tracker, 3-tier profile inspector, launch option builder, and WebAssembly log analyzer for Pisco on FreeBSD x86_64.">
+  <meta name="theme-color" content="#08090f">
+  <link rel="canonical" href="https://pisco.lol/">
+  <link rel="icon" href="/favicon.svg" type="image/svg+xml">
+  <link rel="apple-touch-icon" href="/assets/pisco-logo.png">
+  <meta property="og:type" content="website">
+  <meta property="og:site_name" content="pisco.lol">
+  <meta property="og:url" content="https://pisco.lol/">
+  <meta property="og:title" content="pisco.lol — Pisco Compatibility &amp; Game Tracker">
+  <meta property="og:description" content="Game compatibility status, 3-tier profile mapping, and WASM log inspection for the Pisco Windows compatibility tool on FreeBSD.">
+  <meta property="og:image" content="https://pisco.lol/assets/pisco-logo.png">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500;600;700&family=Space+Grotesk:wght@400;500;600;700&display=swap" rel="stylesheet">
+  <script>
+    (function () {
+      try {
+        var t = localStorage.getItem("pisco_theme");
+        if (t === "light" || t === "dark") {
+          document.documentElement.setAttribute("data-theme", t);
+        }
+      } catch (_) {}
+    })();
+  </script>
+  <link rel="stylesheet" href="styles.css">
+</head>
+<body>
+  <canvas id="wasm-backdrop" aria-hidden="true"></canvas>
+
+  <header class="topbar">
+    <div class="topbar-inner">
+      <div class="brand-group">
+        <a href="#top" class="brand-link" aria-label="pisco.lol home">
+          <img src="/assets/pisco-logo.png" alt="Pisco logo" width="26" height="26">
+          <span>PISCO.LOL</span>
+        </a>
+        <span class="pill" id="edge-pill" title="Cloudflare Worker &amp; GitHub sync status">
+          <span class="pill-dot" aria-hidden="true"></span>
+          <span id="edge-label">SNAPSHOT</span>
+        </span>
+        <span class="pill" id="wasm-pill" title="Zig-compiled WebAssembly engine status">
+          <span id="wasm-label">WASM: LOADING</span>
+        </span>
+      </div>
+
+      <nav class="topnav" aria-label="Primary">
+        <a href="#tracker">Tracker</a>
+        <a href="#roadmap">Roadmap</a>
+        <a href="#stack">Stack</a>
+        <a href="#tools">Tools</a>
+      </nav>
+
+      <div class="top-actions">
+        <button type="button" class="btn small" id="backdrop-toggle" title="Toggle WASM background animation">FX: ON</button>
+        <button type="button" class="btn small" id="theme-toggle" title="Switch dark or light theme">THEME</button>
+      </div>
+    </div>
+  </header>
+
+  <main id="top" class="shell">
+    <section class="panel">
+      <div class="hero-grid">
+        <div>
+          <p class="eyebrow">FREEBSD STEAM PLAY COMPATIBILITY // GITHUB.COM/BUNTATOES/PISCO</p>
+          <div class="hero-title-row">
+            <img src="/assets/pisco-logo.png" alt="Pisco droplet logo" width="44" height="44">
+            <h1>Pisco Game Tracker</h1>
+            <span class="alpha-tag">EARLY ALPHA</span>
+          </div>
+          <p class="hero-desc">
+            Compatibility tracker for <strong>Pisco</strong>, a clean-room Windows compatibility tool built in <strong>H</strong> and Assembly using <strong>Shochu</strong>, <strong>Bitters</strong>, and <strong>Tonic</strong>. Currently focused on FreeBSD <code>x86_64</code> with AMD RADV as the primary test target.
+          </p>
+          <div class="hero-actions">
+            <a class="btn primary" href="https://github.com/buntatoes/pisco" target="_blank" rel="noopener noreferrer">GITHUB REPO ↗</a>
+            <a class="btn" href="https://github.com/buntatoes/pisco/releases" target="_blank" rel="noopener noreferrer">RELEASES ↗</a>
+            <a class="btn" href="https://github.com/buntatoes/pisco/issues/new" target="_blank" rel="noopener noreferrer">REPORT A GAME ↗</a>
+            <a class="btn" href="https://buntatoes.dev" target="_blank" rel="noopener noreferrer">BUNTATOES.DEV ↗</a>
+          </div>
+        </div>
+
+        <div class="kpi-grid" aria-label="Compatibility summary">
+          <div class="kpi-card">
+            <span class="kpi-val" id="kpi-tracked">8</span>
+            <span class="kpi-label">Tracked Titles</span>
+          </div>
+          <div class="kpi-card">
+            <span class="kpi-val playable" id="kpi-playable">2</span>
+            <span class="kpi-label">Playable</span>
+          </div>
+          <div class="kpi-card">
+            <span class="kpi-val progress" id="kpi-progress">6</span>
+            <span class="kpi-label">In Progress</span>
+          </div>
+          <div class="kpi-card">
+            <span class="kpi-val accent" id="kpi-roadmap">10</span>
+            <span class="kpi-label">Queued Roadmap</span>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <section class="panel" id="tracker">
+      <div class="sec-head">
+        <div>
+          <p class="eyebrow">COMPATIBILITY MATRIX // SUPPORTED_GAMES.MD</p>
+          <h2>Tracked Titles <span class="mono" id="visible-count">(8)</span></h2>
+        </div>
+        <div class="sec-actions">
+          <select id="branch-select" aria-label="GitHub branch">
+            <option value="Pisco_Stable">BRANCH: Pisco_Stable</option>
+            <option value="Pisco_unstable">BRANCH: Pisco_unstable</option>
+          </select>
+          <button type="button" class="btn small" id="sync-btn">SYNC EDGE</button>
+        </div>
+      </div>
+
+      <p class="platform-banner">
+        <strong>Test Environment:</strong> FreeBSD <code>x86_64</code> primary target (AMD Ryzen + Radeon RX 7900 XT / Mesa RADV). NVIDIA and Intel drivers are experimental. Online kernel/user anti-cheat games are unsupported. Click any title row to inspect its 3-tier profile and Steam metadata.
+      </p>
+
+      <div class="toolbar">
+        <div class="filter-pills" id="status-filters" role="tablist" aria-label="Status filters"></div>
+
+        <div class="search-controls">
+          <select id="api-filter" aria-label="Filter by graphics API">
+            <option value="all">API: ALL</option>
+            <option value="D3D11">API: D3D11</option>
+            <option value="D3D12">API: D3D12</option>
+            <option value="OpenGL">API: OpenGL</option>
+          </select>
+          <input
+            id="game-search"
+            type="search"
+            placeholder="WASM search: title, AppID, engine..."
+            aria-label="Search tracked games"
+          >
+        </div>
+      </div>
+
+      <div class="table-wrap">
+        <table class="tracker-table">
+          <thead>
+            <tr>
+              <th>TITLE / EXECUTABLE</th>
+              <th>APPID</th>
+              <th>ENGINE / API</th>
+              <th>STATUS</th>
+              <th>3-TIER</th>
+              <th>NOTES</th>
+            </tr>
+          </thead>
+          <tbody id="games-tbody"></tbody>
+        </table>
+      </div>
+    </section>
+
+    <section class="split-grid" id="roadmap">
+      <div class="panel">
+        <div class="sec-head">
+          <div>
+            <p class="eyebrow">UPCOMING TARGETS</p>
+            <h2>Planned Roadmap</h2>
+          </div>
+          <span class="mono" id="roadmap-count">(10)</span>
+        </div>
+        <div class="chip-grid" id="roadmap-grid"></div>
+      </div>
+
+      <div class="panel">
+        <div class="sec-head">
+          <div>
+            <p class="eyebrow">PISCO-REGRESS // BRING-UP CATALOG</p>
+            <h2>Regression Targets</h2>
+          </div>
+          <span class="mono" id="regress-count">(9)</span>
+        </div>
+        <div class="chip-grid" id="regress-grid"></div>
+      </div>
+    </section>
+
+    <section class="panel" id="stack">
+      <div class="sec-head">
+        <div>
+          <p class="eyebrow">3-TIER COMPATIBILITY ARCHITECTURE (GAME → ENGINE → CORE)</p>
+          <h2>Pisco Stack Subsystems</h2>
+        </div>
+        <a class="btn small" href="https://github.com/buntatoes/pisco/blob/Pisco_Stable/docs/COMPATIBILITY_ARCHITECTURE.md" target="_blank" rel="noopener noreferrer">ARCHITECTURE DOCS ↗</a>
+      </div>
+      <div class="stack-grid" id="stack-grid"></div>
+    </section>
+
+    <section class="split-grid" id="tools">
+      <div class="panel">
+        <div class="sec-head">
+          <div>
+            <p class="eyebrow">LAUNCH OPTIONS &amp; USER_SETTINGS.JSON</p>
+            <h2>Launch Flag Builder</h2>
+          </div>
+        </div>
+
+        <div class="flags-list" id="flags-list"></div>
+
+        <div class="code-output-wrap">
+          <div class="code-box">
+            <div class="code-box-head">
+              <span>STEAM LAUNCH OPTIONS</span>
+              <button type="button" class="btn small" id="copy-launch-btn">COPY</button>
+            </div>
+            <pre id="launch-cmd-out"></pre>
+          </div>
+          <div class="code-box">
+            <div class="code-box-head">
+              <span>user_settings.json</span>
+              <button type="button" class="btn small" id="copy-json-btn">COPY</button>
+            </div>
+            <pre id="launch-json-out"></pre>
+          </div>
+        </div>
+      </div>
+
+      <div class="panel">
+        <div class="sec-head">
+          <div>
+            <p class="eyebrow">ZERO-UPLOAD CLIENT ANALYSIS // WASM</p>
+            <h2>Pisco Log Inspector</h2>
+          </div>
+          <div class="sec-actions">
+            <button type="button" class="btn small" data-sample="balatro">BALATRO</button>
+            <button type="button" class="btn small" data-sample="phasmophobia">PHASMO</button>
+            <button type="button" class="btn small" data-sample="crash">CRASH</button>
+            <label class="btn small" for="log-file-input">LOAD FILE</label>
+            <input id="log-file-input" type="file" accept=".log,.txt" hidden>
+          </div>
+        </div>
+
+        <textarea
+          id="log-input"
+          class="log-textarea"
+          spellcheck="false"
+          placeholder="Paste PISCO_LOG=1 or BITTERS_TRACE=1 output here, or click a sample above. Analysis runs locally in WebAssembly."
+        ></textarea>
+
+        <div class="log-metrics" id="log-metrics"></div>
+        <div class="log-verdict" id="log-verdict">Paste a log or select a sample to run WASM inspection.</div>
+      </div>
+    </section>
+  </main>
+
+  <footer class="footer">
+    <div class="footer-inner">
+      <span>PISCO.LOL // CLOUDFLARE WORKERS + ZIG WASM</span>
+      <span>BSD-3-CLAUSE // INDEPENDENT PROJECT, NOT AFFILIATED WITH VALVE OR MICROSOFT</span>
+      <span><a href="https://github.com/buntatoes/pisco" target="_blank" rel="noopener noreferrer">GITHUB.COM/BUNTATOES/PISCO</a></span>
+    </div>
+  </footer>
+
+  <div id="drawer-backdrop" class="drawer-backdrop" hidden></div>
+  <aside id="game-drawer" class="drawer" role="dialog" aria-modal="true" aria-labelledby="drawer-title" hidden>
+    <div class="drawer-head">
+      <div>
+        <p class="eyebrow" id="drawer-eyebrow">APPID</p>
+        <h2 id="drawer-title">Game Title</h2>
+      </div>
+      <button type="button" class="btn small" id="drawer-close">ESC // CLOSE</button>
+    </div>
+
+    <div class="drawer-body" id="drawer-body"></div>
+
+    <div class="drawer-foot">
+      <a class="btn primary" id="drawer-steam-link" href="#" target="_blank" rel="noopener noreferrer">STEAM STORE ↗</a>
+      <a class="btn" id="drawer-steamdb-link" href="#" target="_blank" rel="noopener noreferrer">STEAMDB ↗</a>
+      <a class="btn" id="drawer-issue-link" href="#" target="_blank" rel="noopener noreferrer">REPORT ISSUE ↗</a>
+    </div>
+  </aside>
+
+  <script src="data.js"></script>
+  <script src="app.js"></script>
+</body>
+</html>

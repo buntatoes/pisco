@@ -1,0 +1,44 @@
+name: Deploy pisco.lol to Cloudflare Workers
+
+on:
+  push:
+    branches:
+      - Pisco_Stable
+      - main
+    paths:
+      - "site/**"
+      - "docs/SUPPORTED_GAMES.md"
+      - "wrangler.jsonc"
+      - ".github/workflows/deploy-site.yml"
+  workflow_dispatch:
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Zig
+        uses: mlugg/setup-zig@v2
+        with:
+          version: 0.17.1
+
+      - name: Compile WebAssembly module
+        run: |
+          zig build-exe site/wasm/pisco_tracker.zig \
+            -target wasm32-freestanding \
+            -fno-entry \
+            -O ReleaseSmall \
+            -rdynamic \
+            -fstrip \
+            -femit-bin=site/wasm/pisco_tracker.wasm
+
+      - name: Deploy to Cloudflare Workers
+        uses: cloudflare/wrangler-action@v3
+        with:
+          apiToken: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          accountId: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          command: deploy

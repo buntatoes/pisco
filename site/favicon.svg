@@ -1,0 +1,12 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">
+  <defs>
+    <clipPath id="drop">
+      <path d="M32 6C32 6 12 28.5 12 41a20 20 0 0 0 40 0C52 28.5 32 6 32 6Z"/>
+    </clipPath>
+  </defs>
+  <rect width="64" height="64" rx="14" fill="#090a10"/>
+  <g clip-path="url(#drop)">
+    <path d="M8 6h48v30L8 44Z" fill="#f3f5fa"/>
+    <path d="M8 46.5 56 38.5V62H8Z" fill="#5b57f5"/>
+  </g>
+</svg>

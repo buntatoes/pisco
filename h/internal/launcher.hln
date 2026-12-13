@@ -2112,6 +2112,24 @@ class Session
     end
   end
 
+  def is_unix_audio_driver_value(v: String) -> Bool
+    low = str.to_lower(v)
+    low == "oss" or low == "alsa" or low == "pulse" or low == "pulseaudio" or low == "pipewire" or low == "dsp"
+  end
+
+  def strip_unix_audio_overrides() -> Void
+    keys = ["ALSOFT_DRIVERS", "SDL_AUDIODRIVER", "SDL_AUDIO_DRIVER"]
+    i: Usize = 0
+    while i < keys.len
+      k = keys[i]
+      v_opt = @env_map.get(k)
+      if v_opt != nil and self.is_unix_audio_driver_value(v_opt)
+        _ = @env_map.remove(k)
+      end
+      i += 1
+    end
+  end
+
   def init_shochu(proton: Pisco, compat: CompatData) -> Void
     lc = @env_map.get("HOST_LC_ALL") ?? ""
     if lc.len > 0
@@ -2137,7 +2155,8 @@ class Session
     end
     ld_lib_path = "#{proton.lib_dir}x86_64-linux-gnu:#{proton.lib_dir}aarch64-linux-gnu:#{proton.lib_dir}i386-linux-gnu"
     if Target.os == "freebsd"
-      ld_lib_path = "#{proton.lib_dir}:/usr/local/lib"
+      ld_lib_path = "#{proton.lib_dir}:/usr/local/lib:/usr/local/lib/pulseaudio"
+      self.strip_unix_audio_overrides()
     end
     prepend_env(@env_map, ld_path_var, ld_lib_path, ":")
 
