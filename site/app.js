@@ -557,7 +557,7 @@
     const sc = statusClass(game.status);
     els.drawerBody.innerHTML = `
       <div id="drawer-steam-slot" class="steam-card">
-        <div class="steam-card-copy">Loading Steam metadata via Cloudflare edge...</div>
+        <div class="steam-card-copy">Loading Steam metadata...</div>
       </div>
 
       <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;">
@@ -619,7 +619,7 @@
     } catch (_) {
       const slot = document.getElementById("drawer-steam-slot");
       if (slot) {
-        slot.innerHTML = `<div class="steam-card-copy">Steam Store preview available when deployed on Cloudflare Workers.</div>`;
+        slot.innerHTML = `<div class="steam-card-copy">Steam Store preview currently unavailable.</div>`;
       }
     }
   }
@@ -718,7 +718,7 @@
         state.stackMeta = nextMeta;
       }
 
-      els.edgeLabel.textContent = `CF EDGE // ${data.colo || "LIVE"}`;
+      els.edgeLabel.textContent = `LIVE SYNC // ${data.colo || "ONLINE"}`;
       els.edgePill.classList.add("is-live");
     } catch (_) {
       try {

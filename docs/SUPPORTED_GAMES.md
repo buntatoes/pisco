@@ -8,7 +8,7 @@ Compatibility status for games tested under **Pisco** (`Shochu` + `Bitters` + `T
 
 | Game | AppID | Engine / API | Status | Notes |
 | :--- | :--- | :--- | :--- | :--- |
-| **9 Kings** | `2784470` | Unity (D3D11) | **Playable** | Verified gameplay, input, audio, performance, and clean exit. |
+| **9 Kings** | `2784470` | Unity (D3D11) | **In Progress** | Conversion from Linux to FreeBSD in progress. |
 | **Balatro** | `2379780` | LOVE2D (OpenGL) | **Playable** | Verified WGL->GLX rendering, LuaJIT low-2GB allocator, WASAPI audio, Steam Cloud, clean exit. |
 | **Deep Rock Galactic** | `548430` | UE4 (D3D11) | **In Progress** | Space Rig & UI render on Bitters Vulkan with working mouse input; texture/gameplay/audio polish in progress. |
 | **Phasmophobia** | `739630` | Unity 6 (D3D11) | **In Progress** | Boots to Main Menu via Bitters; WASAPI capture, WinMM, Winsock2, and SAPI 5 voice bring-up in progress. |

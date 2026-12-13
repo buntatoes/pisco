@@ -14,12 +14,12 @@ window.PISCO_DATA = {
       engine: "Unity (D3D11)",
       engineSlug: "unity",
       api: "D3D11",
-      status: "Playable",
+      status: "In Progress",
       executables: ["9Kings.exe"],
       profileSlug: "g2784470_9kings",
       tier3Parity: true,
       regressGate: "Core live pixel + audio gate (probe_pixels, min_mean_luma=30, min_non_black_pct=50, min_color_buckets=20)",
-      notes: "Verified gameplay, input, audio, performance, and clean exit."
+      notes: "Conversion from Linux to FreeBSD in progress."
     },
     {
       title: "Balatro",
