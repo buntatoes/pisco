@@ -17,7 +17,7 @@
 </p>
 
 > [!NOTE]
-> **Developer's Note:** This project is in heavy development, things may break constantly, also keep in mind this is a solo dev'd project until more contribution occurs. Also note; i personally designed this project and bounced ideas off of AI, which assisted in its development.
+> **Developer's Note:** This project is in heavy development, things may break constantly, also keep in mind this is a solo dev'd project until more contribution occurs. AI was used throughout this project for coding/development.
 
 > [!WARNING]
 > **FreeBSD-Only Focus & Early Alpha (`Pisco_unstable`):** Currently aimed exclusively at FreeBSD `x86_64` (Win64 & WoW64); Linux targeting is paused for now. Tested primarily on AMD RADV; NVIDIA and Intel paths are experimental. Running anti-cheat multiplayer games is strictly at your own risk.
