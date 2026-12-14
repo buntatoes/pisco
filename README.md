@@ -18,7 +18,7 @@
 </p>
 
 > [!NOTE]
-> **Developer's Note:** Pisco is a solo project in active development, so expect frequent changes and rough edges.
+> **Developer's Note:** Pisco is a solo project in active development, so expect frequent changes and rough edges. AI was used throughout this project. 
 
 > [!WARNING]
 > **Early Alpha:** Targets **FreeBSD `x86_64`** for Windows games (64-bit and 32-bit) and native Linux Steam games via the Linuxulator. Tested primarily on AMD GPUs; NVIDIA and Intel support is experimental. Running anti-cheat multiplayer games is at your own risk.
