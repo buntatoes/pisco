@@ -6,7 +6,7 @@ All rights reserved.
 Redistribution and use of Pisco in source and binary forms is governed
 by a variety of licenses.
 
-Refer to LICENSE.BSD-3-Clause for Pisco's clean-room H and temporary Zig
+Refer to LICENSE.BSD-3-Clause for Pisco's H and temporary Zig
 components (h/, h/lxshim/ including libpisco_lxshim.so and libpdev.so.1
 with libudev.so.1/libudev.so.0 compatibility aliases, tools/, site/wasm/,
 build.zig, and zig/src/), Shochu's standalone runtime source (Shochu/

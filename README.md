@@ -5,7 +5,7 @@
 <h1 align="center">Pisco</h1>
 
 <p align="center">
-  <strong>Clean-room Steam Play compatibility tool built in H for running Windows and native Linux games on FreeBSD.</strong>
+  <strong>Steam Play compatibility tool built in H for running Windows and native Linux games on FreeBSD.</strong>
 </p>
 
 <p align="center">
@@ -25,14 +25,14 @@
 
 ## Overview
 
-Pisco pairs a clean-room launcher and Linuxulator runtime layer written in **H** with companion runtimes and graphics libraries (zero legacy Wine or Proton C code):
+Pisco pairs a native H launcher and Linuxulator runtime layer with companion runtimes and graphics libraries built from scratch (zero legacy Wine or Proton C code):
 
-- **Pisco:** Steam Play launcher, regression runner, cleanup tool, and clean-room FreeBSD Linuxulator shims (`libpdev` and `lxshim`) for native Linux games.
-- **[Shochu](https://github.com/buntatoes/shochu):** Clean-room Windows/NT compatibility runtime written in H and Assembly.
-- **[Bitters](https://github.com/buntatoes/bitters):** Direct3D 8–12 and DXGI translation layer targeting Vulkan.
-- **[Tonic](https://github.com/buntatoes/tonic):** Windows SAPI 5 speech synthesis and recognition runtime written in H.
-- **[Coupe](https://github.com/buntatoes/coupe):** Geometry and vector math library written in H.
-- **[Potato](https://github.com/buntatoes/potato) & [Tumbler](https://github.com/buntatoes/tumbler):** OpenXR bridge and AV1 decoder libraries.
+- **Pisco:** Steam Play launcher, regression runner, cleanup tool, and FreeBSD Linuxulator shims (`libpdev` and `lxshim`) for native Linux games.
+- **[Shochu](https://github.com/buntatoes/shochu):** Windows/NT compatibility runtime built from scratch in H and Assembly.
+- **[Bitters](https://github.com/buntatoes/bitters):** Direct3D 8–12 and DXGI translation layer built from scratch targeting Vulkan.
+- **[Tonic](https://github.com/buntatoes/tonic):** Windows SAPI 5 speech synthesis and recognition runtime built from scratch in H.
+- **[Coupe](https://github.com/buntatoes/coupe):** Geometry and vector math library built from scratch in H.
+- **[Potato](https://github.com/buntatoes/potato) & [Tumbler](https://github.com/buntatoes/tumbler):** OpenXR bridge and AV1 decoder libraries built from scratch.
 
 ## Getting Started
 

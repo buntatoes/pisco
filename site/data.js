@@ -178,7 +178,7 @@ window.PISCO_DATA = {
       name: "tonic",
       tier: "Speech Runtime",
       lang: "H",
-      role: "Clean-room SAPI 5 (sapi.dll), Klatt formant TTS, MFCC/DTW ASR, and host speechd bridge.",
+      role: "SAPI 5 (sapi.dll) speech runtime built from scratch in H: Klatt TTS, MFCC/DTW ASR, and host speechd bridge.",
       url: "https://github.com/buntatoes/tonic"
     },
     {

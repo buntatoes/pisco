@@ -19,7 +19,7 @@ On FreeBSD, `configure_linux_environment` in `h/internal/linux_target.hln` prepa
 
 1. **LSU Reclamation & Path Ordering:** Restores `LSU_LINUX_*` environment variables and clears `LSU_FBSD_*` / `LD_LIBMAP` / `LD_32_LIBMAP` / `SHOCHU*` variables. Prepends `/usr/bin:/bin` to `PATH` so Rocky Linuxulator core utilities are not shadowed by FreeBSD host binaries.
 2. **`LD_LIBRARY_PATH` Precedence:**
-   - Pisco clean-room device enumeration shims (`files/lib/linux/{lib,lib64}/`)
+   - Pisco device enumeration shims (`files/lib/linux/{lib,lib64}/`)
    - Non-conflicting host Linuxulator shims (e.g. `fakepulse`/`fakenm`, omitting `fakeudev` when `libpdev.so.1` is active)
    - Session compatibility pins (such as `PISCO_LINUX_PIN_PANGO=1`, which pins 32-bit `libpango-1.0.so.0`, `libpangocairo-1.0.so.0`, and `libpangoft2-1.0.so.0` from the Steam Runtime for Source Engine titles)
    - Steam Runtime `pinned_libs_32` and `pinned_libs_64`
@@ -29,7 +29,7 @@ On FreeBSD, `configure_linux_environment` in `h/internal/linux_target.hln` prepa
    - Unpinned Steam Runtime libraries and preserved user entries
 3. **Audio Routing:** Probes `$XDG_RUNTIME_DIR/pulse/native` and `/tmp/pulse-*.sock`. When an active PulseAudio socket is found, Pisco sets `PULSE_SERVER`, upgrades `SDL_AUDIODRIVER=pulseaudio`, sets `ALSOFT_DRIVERS=pulse,oss`, appends PulseAudio library paths, and omits `fakepulse`. Otherwise it falls back to `SDL_AUDIODRIVER=alsa` and `ALSOFT_DRIVERS=oss`.
 
-## Clean-Room FreeBSD Linuxulator Shims (`h/lxshim/`)
+## FreeBSD Linuxulator Shims (`h/lxshim/`)
 
 Both Linuxulator shims are written in `--no-gc` H (`x86_64` and `i386` ELF shared libraries) with zero `ptrace` attachment, zero process-memory injection, zero runtime `.text` patching, and zero hooks on game binaries or game libraries.
 
@@ -47,7 +47,7 @@ Disable with `PISCO_NO_LXSHIM=1`.
 
 ### `libpdev.so.1` (`libudev` Compatibility Library)
 
-Pisco's clean-room device enumeration library installed under `files/lib/linux/{lib,lib64}/` via `LD_LIBRARY_PATH`, providing `libudev.so.1` and `libudev.so.0` compatibility aliases:
+Pisco's device enumeration library installed under `files/lib/linux/{lib,lib64}/` via `LD_LIBRARY_PATH`, providing `libudev.so.1` and `libudev.so.0` compatibility aliases:
 
 - Enumerates real `/dev/input/event*` devices via `evdev` ioctls (`EVIOCGID`, `EVIOCGNAME`, `EVIOCGBIT`) and classifies keyboards, mice, touchpads, and joysticks/gamepads (`ID_INPUT_*`, vendor/product/version attributes, capability bitmasks).
 - Enumerates `/dev/dri/{card*,renderD*}` DRM nodes and PCI vendor/device attributes without `fakeudev` or systemd sysfs trees.

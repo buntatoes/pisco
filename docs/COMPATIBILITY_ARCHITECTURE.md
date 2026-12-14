@@ -35,7 +35,7 @@ Policy resolution inherits top-down: `CorePolicy |> Engine.overrides |> Game.ove
 - **Window & Presentation Separation:** Shochu tracks explicit `WindowLifecycle` phases and isolates `.swapchain_scaled` (DXGI/Vulkan) from `.opengl_drawable` (WGL/GLX).
 - **Per-DLL Domain Isolation:** Shochu's `loader.hln` and `dll_domain.hln` route Windows system/API-set imports strictly within their owning DLL domain; game-local DLLs never bind to builtin thunks.
 - **Generic `steamuser` Prefix:** Windows prefixes create a portable `drive_c/users/steamuser/` layout with zero host user paths. Linux targets use `compat.prefix_lock` without creating `drive_c/`.
-- **Clean-Room H & Temporary Zig Bridge:** Pisco (`h/`), Shochu (`Shochu/`), Tonic (`tonic/`), and Coupe (`coupe/`) runtime code is in H (`.hln`, plus inline Assembly in Shochu). Bitters (`bitters/`) uses Zig and H while migrating to H; Potato (`potato/`), Tumbler (`tumbler/`), and Pisco's `zig/src/` helpers and `build.zig` remain temporarily in Zig until migrated to H.
+- **H & Temporary Zig Bridge:** Pisco (`h/`), Shochu (`Shochu/`), Tonic (`tonic/`), and Coupe (`coupe/`) runtime code is in H (`.hln`, plus inline Assembly in Shochu). Bitters (`bitters/`) uses Zig and H while migrating to H; Potato (`potato/`), Tumbler (`tumbler/`), and Pisco's `zig/src/` helpers and `build.zig` remain temporarily in Zig until migrated to H.
 - **Automated Gate (`pisco-regress`):** Runs unit/contract suites (`pisco` H and Zig, `shochu`, `bitters` + headless Vulkan golden-pixel, `tonic`, `coupe`), 4-repo AppID/Engine parity, Tier-1 zero-leak lint, ABI checks (`GLIBC <= 2.31`, zero AVX-512 `zmm`, DLL sync), and live game smoke checks.
 
 ## Adding a Game or Engine

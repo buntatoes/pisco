@@ -5,8 +5,8 @@
 | Subsystem | Path | Role | Scope |
 | :--- | :--- | :--- | :--- |
 | **Launcher & Tools** | `h/cmd/`, `h/internal/` | Control plane | `pisco` (Windows & Linux launch dispatcher), `pisco-regress` (regression gate), `pisco-clean` (cleanup CLI), `steamrt.hln` (`PISCO_NO_HOST_STEAM_RUNTIME=1`), `linux_target.hln` |
-| **`libpisco_lxshim.so`** | `h/lxshim/main.hln` | Linuxulator syscall/sysfs layer | Clean-room H `LD_PRELOAD` DRM sysfs render-node mapping, `DRM_IOCTL_GET_CLIENT` fallback, and `EPOLLEXCLUSIVE` strip (`PISCO_NO_LXSHIM=1`, zero `ptrace`) |
-| **`libpdev.so.1`** | `h/lxshim/` | Device enumeration library | Clean-room H `evdev` and `/dev/dri/*` enumerator providing `libudev.so.1`/`libudev.so.0` compatibility aliases via `LD_LIBRARY_PATH` (`PISCO_NO_LXPDEV=1`) |
+| **`libpisco_lxshim.so`** | `h/lxshim/main.hln` | Linuxulator syscall/sysfs layer | Native H `LD_PRELOAD` DRM sysfs render-node mapping, `DRM_IOCTL_GET_CLIENT` fallback, and `EPOLLEXCLUSIVE` strip (`PISCO_NO_LXSHIM=1`, zero `ptrace`) |
+| **`libpdev.so.1`** | `h/lxshim/` | Device enumeration library | Native H `evdev` and `/dev/dri/*` enumerator providing `libudev.so.1`/`libudev.so.0` compatibility aliases via `LD_LIBRARY_PATH` (`PISCO_NO_LXPDEV=1`) |
 
 ## Temporary Inlined Zig Scaffolds (Inside Pisco)
 
