@@ -22,11 +22,16 @@ extern "C" def c_sync() -> Void = "sync"
 extern "C" def c_ioctl_u64(fd: I32, req: U64, arg: Ptr[U64]) -> I32 = "ioctl"
 extern "C" def c_uname(buf: Ptr[U8]) -> I32 = "uname"
 extern "C" def c_getrlimit(res: I32, rlim: Ptr[U64]) -> I32 = "getrlimit"
+extern "C" def c_setrlimit(res: I32, rlim: Ptr[U64]) -> I32 = "setrlimit"
 extern "C" def c_sysconf(name: I32) -> I64 = "sysconf"
 @[cfg(not(os = "freebsd"))]
 extern "C" def c_sched_getaffinity(pid: I32, cpusetsize: Usize, mask: Ptr[U8]) -> I32 = "sched_getaffinity"
+@[cfg(not(os = "freebsd"))]
+extern "C" def c_sched_setaffinity(pid: I32, cpusetsize: Usize, mask: Ptr[U8]) -> I32 = "sched_setaffinity"
 @[cfg(os = "freebsd")]
 extern "C" def c_cpuset_getaffinity(level: I32, which: I32, id: I64, setsize: Usize, mask: Ptr[U8]) -> I32 = "cpuset_getaffinity"
+@[cfg(os = "freebsd")]
+extern "C" def c_cpuset_setaffinity(level: I32, which: I32, id: I64, setsize: Usize, mask: Ptr[U8]) -> I32 = "cpuset_setaffinity"
 @[cfg(os = "freebsd")]
 extern "C" c_environ: Ptr[Ptr[U8]?] = "environ"
 extern "C" def c_fork() -> I32 = "fork"
@@ -88,6 +93,7 @@ const sigkill: I32 = 9
 const sigterm: I32 = 15
 const pr_set_pdeathsig: I32 = 1
 
+const rlimit_stack: I32 = 3
 @[cfg(os = "freebsd")]
 const rlimit_nofile: I32 = 8
 @[cfg(not(os = "freebsd"))]
@@ -480,6 +486,116 @@ def poll_fd_readable(fd: I32, timeout_ms: I32) -> Bool
   r > 0
 end
 
+def parse_env_u64(envp_arr: Array[String], key: String) -> U64?
+  prefix = key + "="
+  i: Usize = 0
+  while i < envp_arr.len
+    entry = envp_arr[i]
+    if str.starts_with(entry, prefix)
+      raw = str.trim(entry.slice(prefix.len, entry.len).to_string)
+      if raw.len == 0
+        return nil
+      end
+      acc: U64 = 0
+      j: Usize = 0
+      while j < raw.len
+        c = raw[j]
+        if c < '0' or c > '9'
+          return nil
+        end
+        acc = (acc * 10) + (c - '0').to_u64
+        j += 1
+      end
+      return acc
+    end
+    i += 1
+  end
+  nil
+end
+
+def narrow_cpu_mask(cur_mask: Slice[U8], new_mask: Slice[U8], limit: U64) -> Bool
+  i: Usize = 0
+  while i < new_mask.len
+    new_mask[i] = 0
+    i += 1
+  end
+  if limit == 0
+    return false
+  end
+  n = cur_mask.len
+  if new_mask.len < n
+    n = new_mask.len
+  end
+  kept: U64 = 0
+  total_set: U64 = 0
+  bi: Usize = 0
+  while bi < n
+    b = cur_mask[bi]
+    if b != 0
+      bit: U8 = 0
+      while bit < 8
+        m = 1.to_u8 << bit
+        if (b & m) != 0
+          total_set += 1
+          if kept < limit
+            new_mask[bi] = new_mask[bi] | m
+            kept += 1
+          end
+        end
+        bit += 1
+      end
+    end
+    bi += 1
+  end
+  total_set > limit and kept > 0
+end
+
+def apply_child_stack_limit_kib(kib: U64) -> Void
+  if kib == 0 or kib > 4194304
+    return
+  end
+  want = kib * 1024
+  rlim = StaticArray[U64, 2].zero()
+  if c_getrlimit(rlimit_stack, rlim.as_slice.ptr) != 0
+    return
+  end
+  if rlim[0] <= want
+    return
+  end
+  target_soft = want
+  if rlim[1] < target_soft
+    target_soft = rlim[1]
+  end
+  rlim[0] = target_soft
+  _ = c_setrlimit(rlimit_stack, rlim.as_slice.ptr)
+end
+
+@[cfg(os = "freebsd")]
+def set_cpu_affinity_mask(mask: Slice[U8]) -> I32
+  c_cpuset_setaffinity(3, 2, -1, mask.len, mask.ptr)
+end
+
+@[cfg(not(os = "freebsd"))]
+def set_cpu_affinity_mask(mask: Slice[U8]) -> I32
+  c_sched_setaffinity(0, mask.len, mask.ptr)
+end
+
+# Linux libraries spot 32 logical cores and immediately celebrate by spawning 34
+# shader compiler threads and 32 malloc arenas; narrow the child cpuset before execve.
+def apply_child_cpu_limit(limit: U64) -> Void
+  if limit == 0
+    return
+  end
+  cur = StaticArray[U8, 128].zero()
+  if query_cpu_affinity_mask(cur.as_slice) != 0
+    return
+  end
+  nxt = StaticArray[U8, 128].zero()
+  if narrow_cpu_mask(cur.as_slice, nxt.as_slice, limit)
+    _ = set_cpu_affinity_mask(nxt.as_slice)
+  end
+end
+
 @[cfg(os = "freebsd")]
 def set_pdeathsig_raw(sig: I32) -> Void
   sig_val: I32 = sig
@@ -519,6 +635,15 @@ def exec_child_raw(
   end
   if stderr_fd >= 0
     _ = c_dup2(stderr_fd, 2)
+  end
+
+  stack_kib = parse_env_u64(envp_arr, "PISCO_LINUX_STACK_KIB")
+  if stack_kib != nil
+    apply_child_stack_limit_kib(stack_kib)
+  end
+  cpu_limit = parse_env_u64(envp_arr, "PISCO_LINUX_CPU_LIMIT")
+  if cpu_limit != nil
+    apply_child_cpu_limit(cpu_limit)
   end
 
   av = Heap.alloc_slice[Ptr[U8]?](argv.len + 1)

@@ -21,6 +21,7 @@ import "internal/fsutil" as fsutil
 import "internal/gamefixes/gamefixes" as gamefixes
 import "internal/gpu_nvidia" as gpu_nv
 import "internal/gpu_vendors" as gpu
+import "internal/linux_target" as lx
 import "internal/pe" as pe
 import "internal/posix" as posix
 import "internal/quirks" as quirks
@@ -145,6 +146,101 @@ def forward_bitters_fps_limit(env_map: StrMap) -> Void
     return
   end
   env_map.set("BITTERS_MAX_FPS", trimmed)
+end
+
+def is_linux_ld_entry(tok: String) -> Bool
+  if str.starts_with(tok, "/compat/linux")
+    return true
+  end
+  if str.contains(tok, "/usr/local/steam-utils/lib") or str.contains(tok, "ubuntu12_")
+    return true
+  end
+  if str.contains(tok, "/linux32") or str.contains(tok, "/linux64")
+    return true
+  end
+  if str.contains(tok, "pinned_libs_") or str.contains(tok, "steam-runtime") or str.contains(tok, "/files/lib/linux")
+    return true
+  end
+  tok == "/lib64" or tok == "/usr/lib64"
+end
+
+def is_linux_preload_entry(tok: String) -> Bool
+  if is_linux_ld_entry(tok)
+    return true
+  end
+  if str.contains(tok, "gameoverlayrenderer") or str.contains(tok, "libpisco_lxshim")
+    return true
+  end
+  if str.contains(tok, "libSegFault.so") or str.contains(tok, "steamfix.so")
+    return true
+  end
+  str.contains(tok, "${LIB}") or str.contains(tok, "$LIB")
+end
+
+def sanitize_freebsd_windows_env_map(env_map: StrMap) -> Void
+  lsu_keys = [
+    "LSU_LINUX_LD_LIBRARY_PATH",
+    "LSU_LINUX_LD_PRELOAD",
+    "LSU_LINUX_LIBGL_DRIVERS_PATH",
+    "LSU_LINUX_PATH",
+    "LSU_FBSD_LD_LIBRARY_PATH",
+    "LSU_FBSD_LD_PRELOAD",
+    "LSU_FBSD_LIBGL_DRIVERS_PATH",
+    "LSU_FBSD_PATH"
+  ]
+  li: Usize = 0
+  while li < lsu_keys.len
+    _ = env_map.remove(lsu_keys[li])
+    li += 1
+  end
+
+  gl_drv = env_map.get("LIBGL_DRIVERS_PATH") ?? ""
+  if gl_drv.len > 0 and (str.contains(gl_drv, "/compat/linux") or str.contains(gl_drv, "/usr/lib/dri") or str.contains(gl_drv, "/usr/lib64/dri"))
+    _ = env_map.remove("LIBGL_DRIVERS_PATH")
+  end
+
+  if env_map.has("LD_PRELOAD")
+    raw_pre = env_map.get("LD_PRELOAD") ?? ""
+    kept_pre = Array[String].new()
+    sp_parts = str.fields(raw_pre)
+    si: Usize = 0
+    while si < sp_parts.len
+      colon_parts = str.split(sp_parts[si], ':')
+      ci: Usize = 0
+      while ci < colon_parts.len
+        tok = str.trim(colon_parts[ci])
+        if tok.len > 0 and !is_linux_preload_entry(tok)
+          kept_pre.push(tok)
+        end
+        ci += 1
+      end
+      si += 1
+    end
+    if kept_pre.len > 0
+      env_map.set("LD_PRELOAD", str.join(kept_pre, ":"))
+    else
+      _ = env_map.remove("LD_PRELOAD")
+    end
+  end
+
+  if env_map.has("LD_LIBRARY_PATH")
+    raw_ld = env_map.get("LD_LIBRARY_PATH") ?? ""
+    kept_ld = Array[String].new()
+    ld_parts = str.split(raw_ld, ':')
+    pi: Usize = 0
+    while pi < ld_parts.len
+      tok = str.trim(ld_parts[pi])
+      if tok.len > 0 and !is_linux_ld_entry(tok)
+        kept_ld.push(tok)
+      end
+      pi += 1
+    end
+    if kept_ld.len > 0
+      env_map.set("LD_LIBRARY_PATH", str.join(kept_ld, ":"))
+    else
+      _ = env_map.remove("LD_LIBRARY_PATH")
+    end
+  end
 end
 
 def trim_trailing_slashes(p: String) -> String
@@ -2157,6 +2253,7 @@ class Session
     if Target.os == "freebsd"
       ld_lib_path = "#{proton.lib_dir}:/usr/local/lib:/usr/local/lib/pulseaudio"
       self.strip_unix_audio_overrides()
+      sanitize_freebsd_windows_env_map(@env_map)
     end
     prepend_env(@env_map, ld_path_var, ld_lib_path, ":")
 
@@ -2252,9 +2349,7 @@ class Session
     end
   end
 
-  def init_session(proton: Pisco, compat: CompatData, update_prefix_files: Bool) -> Bool
-    @env_map.set("SHOCHUPREFIX", str.trim_right(compat.prefix_dir, "/"))
-
+  def apply_user_settings_and_aliases(proton: Pisco) -> StrMap
     used_user_settings = StrMap.new()
     entries = settings.load_user_settings(proton.user_settings_py, proton.user_settings_json)
     if entries == nil
@@ -2269,10 +2364,6 @@ class Session
         end
         i += 1
       end
-    end
-
-    if used_user_settings.has("PISCO_NO_HOST_GST_PLUGINS")
-      @env_map.set("GST_PLUGIN_SYSTEM_PATH_1_0", append_host_gstreamer_plugin_paths(@env_map, proton.bundled_gstreamer_plugin_path()))
     end
 
     # Normalize PISCO_* aliases to PROTON_*
@@ -2292,6 +2383,150 @@ class Session
     while ai < alias_keys.len
       @env_map.set(alias_keys[ai], alias_vals[ai])
       ai += 1
+    end
+    used_user_settings
+  end
+
+  def detect_and_apply_appid_fixes() -> String
+    appid = @orig_env.get("STEAM_COMPAT_APP_ID") ?? ""
+    if appid.len == 0
+      appid = @orig_env.get("SteamAppId") ?? ""
+    end
+    if appid.len > 0
+      @env_map.set("PISCO_APPID", appid)
+      gamefixes.apply_env_defaults(appid, @env_map)
+      gamefixes.run_before_launch_hooks(appid)
+    end
+    appid
+  end
+
+  def write_common_log_header(proton: Pisco) -> Void
+    self.write_log("======================\n")
+    ver_raw = fs.read_file(proton.version_file)
+    if ver_raw != nil
+      nl = str.index_of(ver_raw, "\n")
+      first_line = str.trim(ver_raw)
+      if nl != nil
+        first_line = str.trim(ver_raw.slice(0, nl).to_string)
+      end
+      self.write_log("Pisco: #{first_line}\n")
+    end
+    id_val = @env_map.get("SteamGameId")
+    if id_val != nil
+      self.write_log("SteamGameId: #{id_val}\n")
+    end
+    ks = posix.uname_string()
+    if ks.len > 0
+      self.write_log("Kernel: #{ks}\n")
+    end
+    cpu_line = format_cpu_summary()
+    if cpu_line.len > 0
+      self.write_log(cpu_line)
+    end
+    lsi_tag = ""
+    if @solus_lsi_active
+      lsi_tag = ", lsi=active"
+    end
+    self.write_log("Distro: #{@host_distro.pretty_name()} (id=#{@host_distro.id()}, family=#{distro.family_name(@host_distro.family)}, #{@host_distro.layout_summary()}#{lsi_tag})\n")
+  end
+
+  def apply_gpu_topology_defaults(warn_legacy: Bool) -> Void
+    topo = gpu.detect_system_topology()
+    if topo != nil
+      @gpu_topology = topo
+      @has_gpu_topology = true
+      @detected_gpu = topo.primary
+      @has_detected_gpu = true
+      plan = gpu.apply_env_defaults_for_topology(@env_map, topo)
+      gpu.apply_vendor_opt_in_env(@env_map, topo.primary)
+      @gpu_env_plan = plan
+      if warn_legacy and plan.warn_legacy_gpu
+        log_msg("Legacy GPU detected (#{gpu.vendor_name(topo.primary.vendor)} 0x#{format_hex4(topo.primary.vendor_id)}:0x#{format_hex4(topo.primary.device_id)}); vendor Wayland/Vulkan fast-path defaults skipped.")
+      end
+    end
+  end
+
+  def log_detected_gpu_details() -> Void
+    if !@has_detected_gpu
+      return
+    end
+    g = @detected_gpu
+    bar_mib = g.vram_bar_bytes / (1024 * 1024)
+    rebar_status = "disabled"
+    if g.vram_bar_bytes == 0
+      rebar_status = "unknown"
+    elsif g.rebar_enabled
+      rebar_status = "enabled"
+    end
+    self.write_log("GPU: #{gpu.vendor_name(g.vendor)} (#{gpu.tier_name(g.tier)}, pci 0x#{format_hex4(g.vendor_id)}:0x#{format_hex4(g.device_id)}, driver=#{gpu.driver_name(g.kernel_driver)}, bar=#{bar_mib} MiB, rebar=#{rebar_status})\n")
+    if @has_gpu_topology and @gpu_topology.is_hybrid
+      self.write_log("GPU Hybrid: mode=#{gpu.hybrid_mode_name(@gpu_topology.hybrid_mode)}\n")
+    end
+    plan_opt = @gpu_env_plan
+    if plan_opt != nil
+      if plan_opt.warn_rebar_disabled
+        self.write_log("NOTE: Resizable BAR (ReBAR / Above 4G Decoding) appears disabled in BIOS (BAR < 512 MiB); enabling ReBAR is strongly recommended for Intel Arc, AMD RDNA2+, and NVIDIA RTX 3000+ GPUs.\n")
+      end
+      if plan_opt.warn_amd_legacy_radeon_driver
+        self.write_log("NOTE: AMD GPU is bound to legacy 'radeon' kernel driver instead of 'amdgpu'; Vulkan (RADV) requires the 'amdgpu' driver.\n")
+      end
+      if plan_opt.warn_intel_missing_xe_driver
+        self.write_log("NOTE: Intel Xe2/Xe3/Battlemage GPU is not bound to the 'xe' kernel driver; using 'xe' is recommended for full Vulkan/ANV support.\n")
+      end
+      if plan_opt.warn_legacy_gpu
+        self.write_log("NOTE: Legacy GPU detected; vendor Wayland/Vulkan fast-path defaults were skipped.\n")
+      end
+    end
+  end
+
+  def init_linux_session(proton: Pisco, compat: CompatData, target: TargetInfo) -> Bool
+    _ = self.apply_user_settings_and_aliases(proton)
+    @host_distro = distro.detect()
+    forward_bitters_fps_limit(@env_map)
+
+    if !compat.prefix_lock.acquire()
+      return false
+    end
+    defer compat.prefix_lock.release()
+    _ = fs.mkdir_all(compat.base_dir)
+
+    _ = self.detect_and_apply_appid_fixes()
+    self.apply_gpu_topology_defaults(false)
+    lx.configure_linux_environment(@env_map, proton.lib_dir, compat.base_dir, target, Target.os == "freebsd")
+
+    if nonzero(@env_map.get("PROTON_LOG") ?? "")
+      if self.setup_logging()
+        self.write_common_log_header(proton)
+        self.log_detected_gpu_details()
+        self.write_log("Mode: linux-target (#{lx.kind_name(target.kind)}, bits=#{target.bits}, exec=#{target.exec_path})\n")
+        stack_kib_log = @env_map.get("PISCO_LINUX_STACK_KIB") ?? ""
+        cpu_lim_log = @env_map.get("PISCO_LINUX_CPU_LIMIT") ?? ""
+        amd_dbg_log = @env_map.get("AMD_DEBUG") ?? ""
+        glthread_log = @env_map.get("mesa_glthread") ?? ""
+        if stack_kib_log.len > 0 or cpu_lim_log.len > 0 or amd_dbg_log.len > 0 or glthread_log.len > 0
+          self.write_log("Linux Tuning: stack_kib=#{stack_kib_log} cpu_limit=#{cpu_lim_log} AMD_DEBUG=#{amd_dbg_log} mesa_glthread=#{glthread_log}\n")
+        end
+        ld_lib = @env_map.get("LD_LIBRARY_PATH") ?? ""
+        if ld_lib.len > 0
+          self.write_log("LD_LIBRARY_PATH: #{ld_lib}\n")
+        end
+        ld_pre = @env_map.get("LD_PRELOAD") ?? ""
+        if ld_pre.len > 0
+          self.write_log("LD_PRELOAD: #{ld_pre}\n")
+        end
+        self.write_log("======================\n")
+      end
+    end
+    true
+  end
+
+  def init_session(proton: Pisco, compat: CompatData, update_prefix_files: Bool) -> Bool
+    @env_map.set("SHOCHUPREFIX", str.trim_right(compat.prefix_dir, "/"))
+
+    used_user_settings = self.apply_user_settings_and_aliases(proton)
+
+    if used_user_settings.has("PISCO_NO_HOST_GST_PLUGINS")
+      @env_map.set("GST_PLUGIN_SYSTEM_PATH_1_0", append_host_gstreamer_plugin_paths(@env_map, proton.bundled_gstreamer_plugin_path()))
     end
 
     plog = @env_map.get("PROTON_LOG") ?? ""
@@ -2467,18 +2702,7 @@ class Session
     end
     forward_bitters_fps_limit(@env_map)
 
-    topo = gpu.detect_system_topology()
-    if topo != nil
-      @gpu_topology = topo
-      @has_gpu_topology = true
-      @detected_gpu = topo.primary
-      @has_detected_gpu = true
-      plan = gpu.apply_env_defaults_for_topology(@env_map, topo)
-      @gpu_env_plan = plan
-      if plan.warn_legacy_gpu
-        log_msg("Legacy GPU detected (#{gpu.vendor_name(topo.primary.vendor)} 0x#{format_hex4(topo.primary.vendor_id)}:0x#{format_hex4(topo.primary.device_id)}); vendor Wayland/Vulkan fast-path defaults skipped.")
-      end
-    end
+    self.apply_gpu_topology_defaults(true)
 
     nv_dir = gpu_nv.find_nvidia_shochu_dll_dir_for_distro(@host_distro)
     if nv_dir.len > 0
@@ -2488,66 +2712,12 @@ class Session
 
     if nonzero(@env_map.get("PROTON_LOG") ?? "")
       if self.setup_logging()
-        self.write_log("======================\n")
-        ver_raw = fs.read_file(proton.version_file)
-        if ver_raw != nil
-          nl = str.index_of(ver_raw, "\n")
-          first_line = str.trim(ver_raw)
-          if nl != nil
-            first_line = str.trim(ver_raw.slice(0, nl).to_string)
-          end
-          self.write_log("Pisco: #{first_line}\n")
-        end
-        id_val = @env_map.get("SteamGameId")
-        if id_val != nil
-          self.write_log("SteamGameId: #{id_val}\n")
-        end
-        ks = posix.uname_string()
-        if ks.len > 0
-          self.write_log("Kernel: #{ks}\n")
-        end
-        cpu_line = format_cpu_summary()
-        if cpu_line.len > 0
-          self.write_log(cpu_line)
-        end
-        lsi_tag = ""
-        if @solus_lsi_active
-          lsi_tag = ", lsi=active"
-        end
-        self.write_log("Distro: #{@host_distro.pretty_name()} (id=#{@host_distro.id()}, family=#{distro.family_name(@host_distro.family)}, #{@host_distro.layout_summary()}#{lsi_tag})\n")
+        self.write_common_log_header(proton)
         icd_dirs = steamrt.discover_distro_vulkan_icd_dirs(@host_distro, Array[String].new())
         if icd_dirs.len > 0
           self.write_log("Vulkan ICD dirs: #{icd_dirs}\n")
         end
-        if @has_detected_gpu
-          g = @detected_gpu
-          bar_mib = g.vram_bar_bytes / (1024 * 1024)
-          rebar_status = "disabled"
-          if g.vram_bar_bytes == 0
-            rebar_status = "unknown"
-          elsif g.rebar_enabled
-            rebar_status = "enabled"
-          end
-          self.write_log("GPU: #{gpu.vendor_name(g.vendor)} (#{gpu.tier_name(g.tier)}, pci 0x#{format_hex4(g.vendor_id)}:0x#{format_hex4(g.device_id)}, driver=#{gpu.driver_name(g.kernel_driver)}, bar=#{bar_mib} MiB, rebar=#{rebar_status})\n")
-          if @has_gpu_topology and @gpu_topology.is_hybrid
-            self.write_log("GPU Hybrid: mode=#{gpu.hybrid_mode_name(@gpu_topology.hybrid_mode)}\n")
-          end
-          plan_opt = @gpu_env_plan
-          if plan_opt != nil
-            if plan_opt.warn_rebar_disabled
-              self.write_log("NOTE: Resizable BAR (ReBAR / Above 4G Decoding) appears disabled in BIOS (BAR < 512 MiB); enabling ReBAR is strongly recommended for Intel Arc, AMD RDNA2+, and NVIDIA RTX 3000+ GPUs.\n")
-            end
-            if plan_opt.warn_amd_legacy_radeon_driver
-              self.write_log("NOTE: AMD GPU is bound to legacy 'radeon' kernel driver instead of 'amdgpu'; Vulkan (RADV) requires the 'amdgpu' driver.\n")
-            end
-            if plan_opt.warn_intel_missing_xe_driver
-              self.write_log("NOTE: Intel Xe2/Xe3/Battlemage GPU is not bound to the 'xe' kernel driver; using 'xe' is recommended for full Vulkan/ANV support.\n")
-            end
-            if plan_opt.warn_legacy_gpu
-              self.write_log("NOTE: Legacy GPU detected; vendor Wayland/Vulkan fast-path defaults were skipped.\n")
-            end
-          end
-        end
+        self.log_detected_gpu_details()
         rl_max = posix.get_rlimit_nofile_max()
         if rl_max != nil and rl_max < 524288
           self.write_log("WARNING: Low file descriptor limit: #{rl_max}\n")
@@ -2589,15 +2759,7 @@ class Session
       @env_map.set("SHOCHU_HIDE_AMD_GPU", "1")
     end
 
-    appid = @orig_env.get("STEAM_COMPAT_APP_ID") ?? ""
-    if appid.len == 0
-      appid = @orig_env.get("SteamAppId") ?? ""
-    end
-    if appid.len > 0
-      @env_map.set("PISCO_APPID", appid)
-      gamefixes.apply_env_defaults(appid, @env_map)
-      gamefixes.run_before_launch_hooks(appid)
-    end
+    _ = self.detect_and_apply_appid_fixes()
 
     steam_appid = @orig_env.get("SteamAppId") ?? ""
     if steam_appid.len > 0
@@ -2744,6 +2906,15 @@ class Session
     end
     rc
   end
+
+  def run_linux(target: TargetInfo, game_args: Array[String]) -> I32
+    argv = lx.build_linux_session_argv(target, game_args, @cmdline_append, @env_map, Target.os == "freebsd")
+    if argv.len == 0
+      log_msg("Empty Linux target command line.")
+      return 1
+    end
+    self.run_proc(argv, nil)
+  end
 end
 
 def resolve_base_dir(argv0: String) -> String
@@ -2842,13 +3013,26 @@ def run_main(args: Array[String]) -> I32
   compat = CompatData.new(compat_data_path)
   session = Session.new(orig_env)
   defer session.close_log()
+
+  verb = args[1]
+  if (verb == "run" or verb == "waitforexitandrun") and args.len >= 3
+    game_args = slice_args(args, 2)
+    target = lx.inspect_command_target(game_args, orig_env)
+    if target.is_linux_target()
+      if !session.init_linux_session(proton, compat, target)
+        log_msg("Linux session initialization error")
+        return 1
+      end
+      return session.run_linux(target, game_args)
+    end
+  end
+
   session.init_shochu(proton, compat)
 
   if proton.missing_default_prefix()
     proton.make_default_prefix(session)
   end
 
-  verb = args[1]
   is_path_query = (verb == "getcompatpath" or verb == "getnativepath")
   if is_path_query
     compat.migrate_user_paths()

@@ -4,7 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>pisco.lol — Pisco Compatibility Tracker</title>
-  <meta name="description" content="Game compatibility tracker, 3-tier profile map, launch option builder, and log analyzer for Pisco on FreeBSD x86_64.">
+  <meta name="description" content="Game compatibility tracker, 3-tier profile map, launch option builder, and log analyzer for Pisco (Windows and native Linux games on FreeBSD x86_64).">
   <meta name="theme-color" content="#9e1b32">
   <link rel="canonical" href="https://pisco.lol/">
   <link rel="icon" href="/assets/pisco-logo.png" type="image/png">
@@ -14,19 +14,19 @@
   <meta property="og:site_name" content="pisco.lol">
   <meta property="og:url" content="https://pisco.lol/">
   <meta property="og:title" content="pisco.lol — Pisco Compatibility Tracker">
-  <meta property="og:description" content="Game compatibility status, 3-tier profile mapping, and log inspection for Pisco on FreeBSD.">
+  <meta property="og:description" content="Windows and native Linux game compatibility status, 3-tier profile mapping, and log inspection for Pisco on FreeBSD.">
   <meta property="og:image" content="https://pisco.lol/assets/og-card.png">
   <meta property="og:image:secure_url" content="https://pisco.lol/assets/og-card.png">
   <meta property="og:image:type" content="image/png">
   <meta property="og:image:width" content="1200">
   <meta property="og:image:height" content="630">
-  <meta property="og:image:alt" content="pisco.lol FreeBSD Windows and Steam Play compatibility tracker">
+  <meta property="og:image:alt" content="pisco.lol FreeBSD Windows and Linux game compatibility tracker">
   <meta name="twitter:card" content="summary_large_image">
   <meta name="twitter:url" content="https://pisco.lol/">
   <meta name="twitter:title" content="pisco.lol — Pisco Compatibility Tracker">
-  <meta name="twitter:description" content="Game compatibility status, 3-tier profile mapping, and log inspection for Pisco on FreeBSD.">
+  <meta name="twitter:description" content="Windows and native Linux game compatibility status, 3-tier profile mapping, and log inspection for Pisco on FreeBSD.">
   <meta name="twitter:image" content="https://pisco.lol/assets/og-card.png">
-  <meta name="twitter:image:alt" content="pisco.lol FreeBSD Windows and Steam Play compatibility tracker">
+  <meta name="twitter:image:alt" content="pisco.lol FreeBSD Windows and Linux game compatibility tracker">
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500;600&family=IBM+Plex+Sans:wght@400;500;600;700&display=swap" rel="stylesheet">
@@ -80,11 +80,11 @@
                 <h1>Pisco Compatibility Tracker</h1>
                 <span class="alpha-tag">Early Alpha</span>
               </div>
-              <p class="hero-sub">FreeBSD x86_64 Windows &amp; Steam Play compatibility tool</p>
+              <p class="hero-sub">FreeBSD x86_64 Windows &amp; Linux game compatibility runtime</p>
             </div>
           </div>
           <p class="hero-desc">
-            Tracks game status for <strong>Pisco</strong>, a clean-room compatibility stack built in <strong>H</strong> and Assembly with <strong>Shochu</strong>, <strong>Bitters</strong>, and <strong>Tonic</strong>. Primary testing runs on FreeBSD <code>x86_64</code> with AMD RADV.
+            Tracks game status for <strong>Pisco</strong>, a clean-room compatibility stack built in <strong>H</strong> and Assembly with <strong>Shochu</strong>, <strong>Bitters</strong>, and <strong>Tonic</strong> for Windows games, plus <strong>Pisco Linux Runtime</strong> (<code>libpisco_lxshim.so</code> + <code>libpdev.so.1</code>) for native Linux games on FreeBSD. Primary testing runs on FreeBSD <code>x86_64</code> with AMD RADV and RadeonSI.
           </p>
           <div class="hero-actions">
             <a class="btn primary" href="https://github.com/buntatoes/pisco" target="_blank" rel="noopener noreferrer">GitHub</a>
@@ -96,11 +96,11 @@
 
         <div class="kpi-grid" aria-label="Compatibility summary">
           <div class="kpi-card">
-            <span class="kpi-val" id="kpi-tracked">8</span>
+            <span class="kpi-val" id="kpi-tracked">9</span>
             <span class="kpi-label">Tracked</span>
           </div>
           <div class="kpi-card">
-            <span class="kpi-val playable" id="kpi-playable">1</span>
+            <span class="kpi-val playable" id="kpi-playable">2</span>
             <span class="kpi-label">Playable</span>
           </div>
           <div class="kpi-card">
@@ -118,7 +118,7 @@
     <section class="panel" id="tracker">
       <div class="sec-head">
         <div class="sec-title-group">
-          <h2>Tracked Titles <span class="count-muted" id="visible-count">(8)</span></h2>
+          <h2>Tracked Titles <span class="count-muted" id="visible-count">(9)</span></h2>
           <p class="sec-sub">Synced from <code>docs/SUPPORTED_GAMES.md</code>. Select any row for profile details.</p>
         </div>
         <div class="sec-actions">
@@ -131,7 +131,7 @@
       </div>
 
       <p class="platform-banner">
-        <strong>Test environment:</strong> FreeBSD <code>x86_64</code> (AMD Ryzen + Radeon RX 7900 XT / Mesa RADV). NVIDIA and Intel drivers are experimental; online anti-cheat games are unsupported.
+        <strong>Test environment:</strong> FreeBSD <code>x86_64</code> (AMD Ryzen + Radeon RX 7900 XT / Mesa RADV &amp; RadeonSI), covering Windows games (Shochu/Bitters/Tonic) and native Linux games (Pisco Linux Runtime on Linuxulator). NVIDIA and Intel drivers are experimental; online anti-cheat games are unsupported.
       </p>
 
       <div class="toolbar">

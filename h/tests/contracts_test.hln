@@ -55,6 +55,37 @@ def test_contract_appid_isolation_and_frozen_metadata() -> Void
   phas = gamefixes.resolve_for_appid("739630")
   t.assert_eq_str(phas.name, "Phasmophobia", "Phasmophobia name")
   t.assert(phas.engine == EngineKind.unity, "Phasmophobia engine unity")
+
+  l4d2 = gamefixes.resolve_for_appid("550")
+  t.assert_eq_str(l4d2.name, "Left 4 Dead 2", "L4D2 name")
+  t.assert(l4d2.engine == EngineKind.source, "L4D2 engine source")
+  t.assert_eq_str(gamefixes.resolve_engine_for_appid("550").name, "Source Engine", "L4D2 engine name")
+
+  env_l4d2 = StrMap.new()
+  gamefixes.apply_env_defaults("550", env_l4d2)
+  t.assert_eq_str(env_l4d2.get("PISCO_ENGINE") ?? "", "source", "L4D2 PISCO_ENGINE=source")
+  t.assert_eq_str(env_l4d2.get("PISCO_LINUX_PIN_PANGO") ?? "", "1", "L4D2 PISCO_LINUX_PIN_PANGO=1")
+  t.assert_eq_str(env_l4d2.get("PISCO_AMD_USE_ACO") ?? "", "1", "L4D2 enables RadeonSI ACO opt-in")
+  t.assert_eq_str(env_l4d2.get("mesa_glthread") ?? "", "true", "L4D2 enables Mesa glthread")
+  t.assert_eq_str(env_l4d2.get("MALLOC_ARENA_MAX") ?? "", "4", "L4D2 bounds 32-bit glibc arenas")
+  t.assert_eq_str(env_l4d2.get("PISCO_LINUX_CPU_LIMIT") ?? "", "8", "L4D2 caps CPU visibility")
+
+  env_l4d2_ov = StrMap.new()
+  env_l4d2_ov.set("PISCO_LINUX_PIN_PANGO", "0")
+  env_l4d2_ov.set("mesa_glthread", "false")
+  env_l4d2_ov.set("PISCO_AMD_USE_ACO", "0")
+  env_l4d2_ov.set("PISCO_LINUX_CPU_LIMIT", "0")
+  gamefixes.apply_env_defaults("550", env_l4d2_ov)
+  t.assert_eq_str(env_l4d2_ov.get("PISCO_LINUX_PIN_PANGO") ?? "", "0", "user PISCO_LINUX_PIN_PANGO=0 preserved")
+  t.assert_eq_str(env_l4d2_ov.get("mesa_glthread") ?? "", "false", "user mesa_glthread=false preserved")
+  t.assert_eq_str(env_l4d2_ov.get("PISCO_AMD_USE_ACO") ?? "", "0", "user PISCO_AMD_USE_ACO=0 preserved")
+  t.assert_eq_str(env_l4d2_ov.get("PISCO_LINUX_CPU_LIMIT") ?? "", "0", "user PISCO_LINUX_CPU_LIMIT=0 preserved")
+
+  t.assert(!env_bal.has("PISCO_LINUX_PIN_PANGO"), "Balatro has no source pango pin")
+  t.assert(!env_bal.has("PISCO_AMD_USE_ACO"), "Balatro has no L4D2 ACO override")
+  t.assert(!env_bal.has("PISCO_LINUX_CPU_LIMIT"), "Balatro has no L4D2 CPU cap")
+  t.assert(!env_drg.has("PISCO_LINUX_PIN_PANGO"), "DRG has no source pango pin")
+  t.assert(!env_drg.has("MALLOC_ARENA_MAX"), "DRG has no L4D2 arena cap")
 end
 
 def make_desc(vid: U32, did: U32, drv: KernelDriver, vram: U64, rebar: Bool, boot_vga: Bool, is_3d: Bool) -> Descriptor
@@ -67,7 +98,7 @@ def single_topo(g: Descriptor) -> SystemTopology
 end
 
 def test_contract_cross_vendor_and_distro_env_matrix() -> Void
-  registered_appids = ["2379780", "739630", "548430", "2784470"]
+  registered_appids = ["2379780", "739630", "548430", "2784470", "550"]
   gib: U64 = 1073741824
 
   amd_radv = make_desc(gpu.pci_vendor_amd, 0x744C, KernelDriver.amdgpu, 20 * gib, true, false, false)
@@ -118,11 +149,19 @@ def test_contract_cross_vendor_and_distro_env_matrix() -> Void
         env_map = StrMap.new()
         plan = gpu.apply_env_defaults_for_topology(env_map, topo)
         gamefixes.apply_env_defaults(appid, env_map)
+        gpu.apply_vendor_opt_in_env(env_map, topo.primary)
         launcher.forward_bitters_fps_limit(env_map)
 
         t.assert(!plan.warn_legacy_gpu, "no legacy GPU warning")
         t.assert(!env_map.has("ANV_DEBUG"), "ANV_DEBUG never forced")
         t.assert(!env_map.has("MESA_VK_WSI_PRESENT_MODE"), "MESA_VK_WSI_PRESENT_MODE never forced")
+
+        expect_aco = (appid == "550" and topo.primary.vendor == Vendor.amd)
+        if expect_aco
+          t.assert_eq_str(env_map.get("AMD_DEBUG") ?? "", "useaco", "L4D2 on AMD enables RadeonSI ACO")
+        else
+          t.assert(!env_map.has("AMD_DEBUG"), "AMD_DEBUG unset for non-AMD or non-550")
+        end
 
         expect_gbm = (topo.primary.vendor == Vendor.nvidia and topo.primary.kernel_driver == KernelDriver.nvidia and !topo.is_hybrid)
         gbm = env_map.get("GBM_BACKEND") ?? ""
@@ -142,7 +181,7 @@ end
 def test_contract_user_fps_and_override_precedence() -> Void
   gib: U64 = 1073741824
   rtx = make_desc(gpu.pci_vendor_nvidia, 0x2684, KernelDriver.nvidia, 24 * gib, true, false, false)
-  appids = ["2379780", "739630", "548430", "2784470"]
+  appids = ["2379780", "739630", "548430", "2784470", "550"]
   i: Usize = 0
   while i < appids.len
     appid = appids[i]

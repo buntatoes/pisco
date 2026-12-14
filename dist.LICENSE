@@ -1,15 +1,18 @@
 Pisco
 Copyright (c) 2026 buntatoes
 
-Original Pisco H and Zig components (including inlined Campari, Cask, and Decant),
-the Shochu standalone runtime (including inlined Ouzo and Pumpkin), the Bitters
-graphics layer (including inlined Soju and Schnapps), the Tonic speech engine,
-the Coupe SIMD math library, the Potato XR loader and bridge, and the Tumbler
-AV1 decoder are licensed under the BSD 3-Clause License. The full text of the
-BSD 3-Clause License is distributed alongside this file in LICENSE.BSD-3-Clause.
+Original Pisco H components (including the pisco/pisco-regress/pisco-clean control
+plane and FreeBSD Linuxulator compatibility libraries libpisco_lxshim.so and
+libpdev.so.1 with libudev.so.1/libudev.so.0 compatibility aliases), temporary Zig
+helper components (including inlined Campari, Cask, and Decant), the Shochu
+standalone runtime (including inlined Ouzo and Pumpkin), the Bitters graphics
+layer (including inlined Soju and Schnapps), the Tonic speech engine, the Coupe
+SIMD math library, the Potato XR loader and bridge, and the Tumbler AV1 decoder
+are licensed under the BSD 3-Clause License. The full text of the BSD 3-Clause
+License is distributed alongside this file in LICENSE.BSD-3-Clause.
 
-The Pisco, Shochu, Bitters, Tonic, Coupe, Potato, and Tumbler names, wordmarks,
-and logos are Copyright (c) 2026 buntatoes. All rights reserved. The BSD
+The Pisco, Shochu, Bitters, Tonic, Coupe, Potato, Tumbler, and Scotch names,
+wordmarks, and logos are Copyright (c) 2026 buntatoes. All rights reserved. The BSD
 3-Clause License does not grant permission to use them except as required for
 reasonable and customary attribution.
 
@@ -19,7 +22,7 @@ Browse the Pisco source code for more information:
 
 ---- ---- ---- ----
 
-Upstream Proton components included in this software are licensed under the
+Upstream Proton-derived build scripts included in this software are licensed under the
 BSD 3-Clause License:
 
 Copyright (c) 2018-2022, Valve Corporation
@@ -414,12 +417,15 @@ Trademarks & Non-Affiliation:
 
     Pisco is an independent open-source project by buntatoes and is not
     affiliated with, endorsed by, or sponsored by Valve Corporation, Microsoft
-    Corporation, The Khronos Group Inc., the Alliance for Open Media, VideoLAN,
-    the GStreamer project, Adobe Inc., Red Hat, Inc., Google LLC, Advanced
-    Micro Devices, Inc., NVIDIA Corporation, or Intel Corporation.
-    Vulkan, SPIR-V, and OpenXR are trademarks or registered trademarks of
-    The Khronos Group Inc. Steam, Steam Play, SteamVR, and Proton are
-    trademarks or registered trademarks of Valve Corporation. Windows, DirectX,
+    Corporation, The Khronos Group Inc., The FreeBSD Foundation, The Linux
+    Foundation, the Alliance for Open Media, VideoLAN, the GStreamer project,
+    Adobe Inc., Red Hat, Inc., Google LLC, Advanced Micro Devices, Inc., NVIDIA
+    Corporation, or Intel Corporation.
+    FreeBSD and the FreeBSD Logo are registered trademarks of The FreeBSD
+    Foundation. Linux is the registered trademark of Linus Torvalds in the U.S.
+    and other countries. Vulkan, SPIR-V, and OpenXR are trademarks or registered
+    trademarks of The Khronos Group Inc. Steam, Steam Play, SteamVR, and Proton
+    are trademarks or registered trademarks of Valve Corporation. Windows, DirectX,
     Direct3D, DXGI, and SAPI are trademarks or registered trademarks of
     Microsoft Corporation. AV1 is a trademark of the Alliance for Open Media.
     dav1d is a project of VideoLAN. Metric-compatible font families bundled

@@ -1,0 +1,20 @@
+# SPDX-License-Identifier: BSD-3-Clause
+# Copyright (c) 2026 buntatoes
+#
+# Tier 2 Engine Module: Valve Source Engine.
+
+import "internal/gamefixes/types" as t
+
+def profile() -> EngineProfile
+  envs = [
+    EnvOverride.new("PISCO_LINUX_PIN_PANGO", "1")
+  ]
+  EngineProfile.new(
+    EngineKind.source,
+    "source",
+    "Source Engine",
+    Array[String].new(),
+    envs,
+    nil
+  )
+end

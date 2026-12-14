@@ -1,11 +1,12 @@
-#!/usr/bin/env -S dotnet fsi
+#!/usr/bin/env -S dotnet fsi --nologo
 // SPDX-License-Identifier: BSD-3-Clause
 // Copyright (c) 2026 buntatoes
 //
-// Dev-only crash and regression triage analyzer for PISCO_LOG / SHOCHU / BITTERS_TRACE logs.
-// Streams multi-million-line logs in O(1) memory, classifies fatal SEH/signal crashes,
-// unresolved imports, DXBC/SPIR-V/Vulkan/draw failures, and presentation progress, and
-// prints pre-crash context.
+// Dev-only crash and regression triage analyzer for PISCO_LOG, SHOCHU, BITTERS_TRACE,
+// FreeBSD Linuxulator, and kernel/libc logs.
+// Streams multi-million-line logs in O(1) memory, classifies fatal SEH/signal/glibc/kernel
+// crashes, unresolved PE/ELF libraries, DXBC/SPIR-V/Vulkan/draw/GLX failures, and
+// presentation progress, and prints pre-crash context.
 
 open System
 open System.Collections.Generic
@@ -38,6 +39,8 @@ type LogEvent =
     | FatalSignal of kind: string * raw: string
     | UnresolvedImport of symbol: string
     | UnresolvedSteamExport of symbol: string
+    | MissingSharedLib of symbol: string
+    | RuntimeWarning of detail: string
     | ShaderOk
     | ShaderFail of summary: string
     | VulkanError of summary: string
@@ -49,6 +52,7 @@ type LogEvent =
     | FrameProbeEvent of FrameProbe
     | GlSwap of frame: int * width: int * height: int
     | StubWarning of summary: string
+    | MetaField of key: string * value: string
     | PiscoNote of msg: string
     | Plain
 
@@ -61,11 +65,16 @@ module Patterns =
     let handledSeh = mk @"shochu-seh:\s+sig=(\d+)\s+#\d+"
 
     let fatalSignal =
-        mk @"\b(Segmentation fault|SIGSEGV|SIGABRT|SIGILL|SIGBUS|panic:|Unhandled exception)\b"
+        mk @"((?:malloc|free|realloc|calloc)\(\)|\*\*\*\s+(?:Segmentation fault|Bus error|Aborted|Illegal instruction|Floating point exception)|(?<=:\s)exited on signal \d+|\b(?:Segmentation fault|SIGSEGV|SIGABRT|SIGILL|SIGBUS|panic:|Unhandled exception|corrupted double-linked list|double free or corruption|corrupted size vs\. prev_size|Aborted)\b)"
 
     let unresolvedImport = mk @"shochu-ntdll:\s+unresolved\s+import\s+([^\s]+)"
     let unresolvedOrd = mk @"shochu-ntdll:\s+unresolved\s+ordinal\s+import\s+([^\s]+)"
     let unresolvedSteam = mk @"shochu-steam:\s+unresolved\s+steamclient64\s+export\s+""([^""]+)"""
+    let missingSharedLib = mk @"error while loading shared libraries:\s+([^:]+):\s+cannot open shared object file"
+    let symbolLookupErr = mk @"symbol lookup error:.*?undefined symbol:\s+([^\s,]+)"
+    let preloadFail = mk @"ERROR:\s+ld\.so:\s+object\s+'([^']+)'\s+from LD_PRELOAD cannot be preloaded.*"
+    let runtimeWarn = mk @"(X Error of failed request:.*|libGL error:.*|glXCreateContext.*failed|Connection failure:\s+Connection refused|ALSA lib .*?failed|unable to open slave)"
+    let metaLine = mk @"^(Kernel|Distro|GPU|Mode|Linux Tuning|LD_LIBRARY_PATH|LD_PRELOAD):\s*(.+)$"
 
     let shaderOk = mk @"bitters-shader:\s+ok\b"
     let shaderFail = mk @"bitters-shader:\s+compileDxbcToSpirv\s+failed\s+\(([^)]+)\)\s+stage=([^\s]+)\s+kind=([^\s]+)(?:.*?op=(\d+))?"
@@ -117,6 +126,10 @@ let classifyLine (lineNo: int64) (line: string) : LogEvent =
         | Rx Patterns.unresolvedImport [ sym ] -> UnresolvedImport sym
         | Rx Patterns.unresolvedOrd [ sym ] -> UnresolvedImport sym
         | Rx Patterns.unresolvedSteam [ sym ] -> UnresolvedSteamExport sym
+        | Rx Patterns.missingSharedLib [ libName ] -> MissingSharedLib libName
+        | Rx Patterns.symbolLookupErr [ sym ] -> MissingSharedLib sym
+        | Rx Patterns.preloadFail [ obj ] -> RuntimeWarning $"LD_PRELOAD cannot preload {obj}"
+        | Rx Patterns.runtimeWarn [ detail ] -> RuntimeWarning detail
         | Rx Patterns.shaderOk _ -> ShaderOk
         | Rx Patterns.shaderFail [ err; stage; kind; op ] ->
             let opTag = if String.IsNullOrEmpty(op) then "" else $" op={op}"
@@ -142,6 +155,7 @@ let classifyLine (lineNo: int64) (line: string) : LogEvent =
         | Rx Patterns.vkValidation [ tag ] -> VulkanError tag
         | Rx Patterns.fatalSignal [ kind ] -> FatalSignal(kind, line)
         | Rx Patterns.stubWarn [ code ] -> StubWarning code
+        | Rx Patterns.metaLine [ k; v ] -> MetaField(k, v)
         | Rx Patterns.piscoPrefix [ msg ] -> PiscoNote msg
         | _ -> Plain
 
@@ -175,6 +189,13 @@ type TriageReport = {
     FatalSignals: (int64 * string * string) list
     UnresolvedImports: (string * int) list
     UnresolvedSteam: (string * int) list
+    MissingSharedLibs: (string * int) list
+    RuntimeWarnings: (string * int) list
+    Kernel: string option
+    Distro: string option
+    Gpu: string option
+    Mode: string option
+    LinuxTuning: string option
     ShaderOkCount: int
     ShaderFailures: (string * int) list
     VulkanErrors: (string * int) list
@@ -207,6 +228,13 @@ let analyzeLines (contextSize: int) (lines: seq<string>) : TriageReport =
     let fatalSignals = ResizeArray<int64 * string * string>()
     let unresolvedImports = Dictionary<string, int>(StringComparer.Ordinal)
     let unresolvedSteam = Dictionary<string, int>(StringComparer.Ordinal)
+    let missingSharedLibs = Dictionary<string, int>(StringComparer.Ordinal)
+    let runtimeWarnings = Dictionary<string, int>(StringComparer.Ordinal)
+    let mutable kernel: string option = None
+    let mutable distro: string option = None
+    let mutable gpu: string option = None
+    let mutable mode: string option = None
+    let mutable linuxTuning: string option = None
     let mutable shaderOkCount = 0
     let shaderFailures = Dictionary<string, int>(StringComparer.Ordinal)
     let vulkanErrors = Dictionary<string, int>(StringComparer.Ordinal)
@@ -241,6 +269,8 @@ let analyzeLines (contextSize: int) (lines: seq<string>) : TriageReport =
             if fatalSignals.Count < 32 then fatalSignals.Add(totalLines, kind, msg)
         | UnresolvedImport sym -> bump unresolvedImports sym
         | UnresolvedSteamExport sym -> bump unresolvedSteam sym
+        | MissingSharedLib libName -> bump missingSharedLibs libName
+        | RuntimeWarning detail -> bump runtimeWarnings detail
         | ShaderOk -> shaderOkCount <- shaderOkCount + 1
         | ShaderFail s -> bump shaderFailures s
         | VulkanError s -> bump vulkanErrors s
@@ -254,6 +284,22 @@ let analyzeLines (contextSize: int) (lines: seq<string>) : TriageReport =
             if n > maxGlSwap then maxGlSwap <- n
             lastGlSize <- Some(w, h)
         | StubWarning code -> bump stubWarnings code
+        | MetaField(k, v) ->
+            match k with
+            | "Kernel" -> if kernel.IsNone then kernel <- Some v
+            | "Distro" -> if distro.IsNone then distro <- Some v
+            | "GPU" -> if gpu.IsNone then gpu <- Some v
+            | "Mode" -> if mode.IsNone then mode <- Some v
+            | "Linux Tuning" -> if linuxTuning.IsNone then linuxTuning <- Some v
+            | "LD_LIBRARY_PATH" ->
+                if v.Contains("/fakeudev") then
+                    bump runtimeWarnings "stale /fakeudev in LD_LIBRARY_PATH (Pisco pdev bypassed or leaked)"
+                if v.Contains("/fakepulse") && (v.Contains("/pulseaudio") || v.Contains("linux/lib")) then
+                    bump runtimeWarnings "stale /fakepulse in LD_LIBRARY_PATH alongside host PulseAudio libs"
+            | "LD_PRELOAD" ->
+                if v.Contains("gameoverlayrenderer.so") then
+                    bump runtimeWarnings "Steam Overlay present in LD_PRELOAD (use PISCO_NO_OVERLAY=1 if unstable)"
+            | _ -> ()
         | PiscoNote _
         | Plain -> ()
 
@@ -266,7 +312,7 @@ let analyzeLines (contextSize: int) (lines: seq<string>) : TriageReport =
         match lastProbe with
         | Some fp when fp.MeanLuma = 0 && fp.NonBlackPct = 0 -> true
         | _ -> false
-    let hasMissing = unresolvedImports.Count > 0 || unresolvedSteam.Count > 0
+    let hasMissing = unresolvedImports.Count > 0 || unresolvedSteam.Count > 0 || missingSharedLibs.Count > 0
 
     let verdict =
         if hasCrash then "CRASH"
@@ -282,6 +328,13 @@ let analyzeLines (contextSize: int) (lines: seq<string>) : TriageReport =
         FatalSignals = Seq.toList fatalSignals
         UnresolvedImports = sortedCounts unresolvedImports
         UnresolvedSteam = sortedCounts unresolvedSteam
+        MissingSharedLibs = sortedCounts missingSharedLibs
+        RuntimeWarnings = sortedCounts runtimeWarnings
+        Kernel = kernel
+        Distro = distro
+        Gpu = gpu
+        Mode = mode
+        LinuxTuning = linuxTuning
         ShaderOkCount = shaderOkCount
         ShaderFailures = sortedCounts shaderFailures
         VulkanErrors = sortedCounts vulkanErrors
@@ -333,6 +386,10 @@ let printJson (topN: int) (r: TriageReport) =
     printfn "{"
     printfn "  \"verdict\": \"%s\"," (jsonEscape r.Verdict)
     printfn "  \"total_lines\": %d," r.TotalLines
+    printfn "  \"mode\": \"%s\"," (jsonEscape (Option.defaultValue "" r.Mode))
+    printfn "  \"kernel\": \"%s\"," (jsonEscape (Option.defaultValue "" r.Kernel))
+    printfn "  \"gpu\": \"%s\"," (jsonEscape (Option.defaultValue "" r.Gpu))
+    printfn "  \"linux_tuning\": \"%s\"," (jsonEscape (Option.defaultValue "" r.LinuxTuning))
     printfn "  \"handled_seh\": %d," r.HandledSehCount
     printfn "  \"max_present_gpu\": %d," r.MaxPresentGpu
     printfn "  \"max_present_sw\": %d," r.MaxPresentSw
@@ -341,6 +398,8 @@ let printJson (topN: int) (r: TriageReport) =
     printfn "  \"unhandled_crashes\": %s," crashArray
     printfn "  \"unresolved_imports\": %s," (kvArray r.UnresolvedImports)
     printfn "  \"unresolved_steam\": %s," (kvArray r.UnresolvedSteam)
+    printfn "  \"missing_shared_libs\": %s," (kvArray r.MissingSharedLibs)
+    printfn "  \"runtime_warnings\": %s," (kvArray r.RuntimeWarnings)
     printfn "  \"shader_failures\": %s," (kvArray r.ShaderFailures)
     printfn "  \"vulkan_errors\": %s," (kvArray r.VulkanErrors)
     printfn "  \"draw_failures\": %s," (kvArray r.DrawFailures)
@@ -359,6 +418,10 @@ let printSection (title: string) (topN: int) (items: (string * int) list) =
 
 let printHuman (sourceLabel: string) (topN: int) (r: TriageReport) =
     printfn "pisco-triage [%s]  source=%s" r.Verdict sourceLabel
+    match r.Mode with Some m -> printfn "  Mode:           %s" m | None -> ()
+    match r.Kernel with Some k -> printfn "  Kernel:         %s" k | None -> ()
+    match r.Gpu with Some g -> printfn "  GPU:            %s" g | None -> ()
+    match r.LinuxTuning with Some lt -> printfn "  Linux Tuning:   %s" lt | None -> ()
     printfn "  Lines scanned:  %d" r.TotalLines
     printfn "  Frames:         gpu_present=%d  sw_present=%d  gl_swaps=%d%s"
         r.MaxPresentGpu
@@ -393,6 +456,8 @@ let printHuman (sourceLabel: string) (topN: int) (r: TriageReport) =
 
     printSection "Unresolved Win32/NT Imports" topN r.UnresolvedImports
     printSection "Unresolved Steam Exports" topN r.UnresolvedSteam
+    printSection "Missing Linux Shared Libraries / Symbols" topN r.MissingSharedLibs
+    printSection "Runtime / Linuxulator Warnings" topN r.RuntimeWarnings
     printSection "Shader Compilation Failures" topN r.ShaderFailures
     printSection "Vulkan / Pipeline Errors" topN r.VulkanErrors
     printSection "Draw Failures" topN r.DrawFailures
@@ -460,16 +525,41 @@ let runSelfTest () =
     let healthyLog = [ "bitters-present-gpu #60: ok"; "bitters-frame-probe #60: mean_luma=55 nonblack_pct=90 bright_pct=20 buckets=80 frame_draws=50" ]
     assertEq "healthy_verdict" (analyzeLines 5 healthyLog).Verdict "HEALTHY"
 
+    let freebsdLxCrashLog = [
+        "Kernel: FreeBSD 15.1-RELEASE amd64"
+        "GPU: amd (verified, pci 0x1002:0x744c, driver=unknown, bar=0 MiB, rebar=unknown)"
+        "Mode: linux-target (linux_elf, bits=32, exec=/games/hl2_linux)"
+        "Linux Tuning: stack_kib=2048 cpu_limit=8 AMD_DEBUG=useaco mesa_glthread=true"
+        "LD_LIBRARY_PATH: /pisco/lib/linux/lib:/usr/local/steam-utils/lib32/fakeudev"
+        "malloc(): unsorted double linked list corrupted"
+        "pid 18917 (hl2_linux:sh9), jid 0, uid 1002: exited on signal 6"
+    ]
+    let rl = analyzeLines 5 freebsdLxCrashLog
+    assertEq "freebsd_lx_verdict" rl.Verdict "CRASH"
+    assertEq "freebsd_lx_fatal_count" rl.FatalSignals.Length 2
+    assertEq "freebsd_lx_kind_0" (match rl.FatalSignals.[0] with (_, k, _) -> k) "malloc()"
+    assertEq "freebsd_lx_kind_1" (match rl.FatalSignals.[1] with (_, k, _) -> k) "exited on signal 6"
+    assertEq "freebsd_lx_mode" rl.Mode (Some "linux-target (linux_elf, bits=32, exec=/games/hl2_linux)")
+    assertEq "freebsd_lx_tuning" rl.LinuxTuning (Some "stack_kib=2048 cpu_limit=8 AMD_DEBUG=useaco mesa_glthread=true")
+    assertEq "freebsd_lx_fakeudev_warn" rl.RuntimeWarnings [ ("stale /fakeudev in LD_LIBRARY_PATH (Pisco pdev bypassed or leaked)", 1) ]
+
+    let missingSoLog = [
+        "readelf: error while loading shared libraries: libjson-c.so.5: cannot open shared object file: No such file or directory"
+    ]
+    let rm = analyzeLines 5 missingSoLog
+    assertEq "missing_so_verdict" rm.Verdict "MISSING_IMPORTS"
+    assertEq "missing_so_list" rm.MissingSharedLibs [ ("libjson-c.so.5", 1) ]
+
     printfn "pisco-triage self-test: PASS"
 
 let printUsage () =
-    eprintfn "Usage: dotnet fsi tools/pisco-triage.fsx [options] <logfile | ->"
+    eprintfn "Usage: dotnet fsi tools/pisco-triage.fsx -- [options] <logfile | ->"
     eprintfn "Options:"
     eprintfn "  --context <N>   Lines of context before first fatal event (default: 20)"
     eprintfn "  --top <N>       Max unique entries per failure category (default: 15)"
     eprintfn "  --json          Emit machine-readable JSON summary"
     eprintfn "  --self-test     Run built-in parser verification suite"
-    eprintfn "  -h, --help      Show this help"
+    eprintfn "  -h, --help      Show this help (pass after `--` under dotnet fsi)"
 
 let readStdinLines () : seq<string> =
     seq {
@@ -490,6 +580,7 @@ let main (args: string[]) =
     let mutable i = 0
     while i < args.Length do
         match args.[i] with
+        | "--" -> ()
         | "-h" | "--help" -> showHelp <- true
         | "--json" -> asJson <- true
         | "--self-test" -> selfTest <- true

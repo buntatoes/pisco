@@ -212,7 +212,7 @@ def parse_swap_size(line: String) -> SwapSize?
   if idx == nil
     return nil
   end
-  i = idx + 23
+  i = idx + 24
   if i >= line.len or !is_digit(line[i])
     return nil
   end
@@ -961,14 +961,20 @@ def run_arch_checks(projects_dir: String) -> Array[CheckResult]
     tonic_ext = ".hln"
   end
 
+  shochu_games_dir = path.join(projects_dir, "shochu/shochu/src/ntdll/games")
+  shochu_ext = ".zig"
+  if dir_has_game_ext(shochu_games_dir, ".hln")
+    shochu_ext = ".hln"
+  end
+
   repo_names = ["pisco", "shochu", "bitters", "tonic"]
   repo_dirs = [
     pisco_games_dir,
-    path.join(projects_dir, "shochu/shochu/src/ntdll/games"),
+    shochu_games_dir,
     path.join(projects_dir, "bitters/src/games"),
     tonic_games_dir
   ]
-  repo_exts = [pisco_ext, ".zig", ".zig", tonic_ext]
+  repo_exts = [pisco_ext, shochu_ext, ".zig", tonic_ext]
 
   maps = Array[StrMap?].new()
   parity_errs = Array[String].new()

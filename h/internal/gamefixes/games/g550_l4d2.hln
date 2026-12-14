@@ -1,0 +1,30 @@
+# SPDX-License-Identifier: BSD-3-Clause
+# Copyright (c) 2026 buntatoes
+#
+# Tier 3 Isolated Pisco Launcher Profile: Left 4 Dead 2 (Steam AppID 550).
+
+import "internal/gamefixes/types" as t
+
+const appid: String = "550"
+const name: String = "Left 4 Dead 2"
+
+def profile() -> GameFixProfile
+  # By default Mesa RadeonSI invites all of LLVM to move into a 32-bit game process
+  # just to translate Source Engine shaders; steer AMD GPUs onto ACO, enable glthread
+  # with bounded arenas, and cap CPU visibility before 34 compiler threads declare sovereignty.
+  envs = [
+    EnvOverride.new("PISCO_AMD_USE_ACO", "1"),
+    EnvOverride.new("mesa_glthread", "true"),
+    EnvOverride.new("MALLOC_ARENA_MAX", "4"),
+    EnvOverride.new("PISCO_LINUX_CPU_LIMIT", "8")
+  ]
+  GameFixProfile.new(
+    appid,
+    name,
+    EngineKind.source,
+    GameStatus.playable,
+    Array[String].new(),
+    envs,
+    nil
+  )
+end

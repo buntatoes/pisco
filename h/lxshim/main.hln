@@ -1,0 +1,756 @@
+# SPDX-License-Identifier: BSD-3-Clause
+# Copyright (c) 2026 buntatoes
+#
+# FreeBSD Linuxulator userspace preload shim for DRM sysfs render-node mapping
+# and DRM client authentication fallback.
+
+const drm_major: U64 = 226
+const render_minor_base: U64 = 128
+const drm_ioctl_get_client_lo: Usize = 0x6405
+const drm_auth_offset_bytes: Usize = 4
+const f_ok: I32 = 0
+const path_buf_bytes: Usize = 512
+const ord_acquire: I32 = 1
+const ord_release: I32 = 2
+const not_found_sentinel: Usize = 1
+const epoll_ctl_del: I32 = 2
+const epoll_exclusive_byte3_mask: U8 = 0x10
+const epoll_exclusive_byte3_clear: U8 = 0xEF
+const epoll_event_bytes: Usize = 12
+
+@[cfg(arch = "x86_64")]
+const stat_ver_fxstat64: I32 = 1
+@[cfg(arch = "x86")]
+const stat_ver_fxstat64: I32 = 3
+
+@[cfg(arch = "x86_64")]
+const stat64_rdev_offset: Usize = 40
+@[cfg(arch = "x86")]
+const stat64_rdev_offset: Usize = 32
+
+extern "C" def c_dlsym(handle: Ptr[Void]?, sym: Ptr[U8]) -> Ptr[Void]? = "dlsym"
+
+# Cached RTLD_NEXT function pointers resolved atomically on first call.
+g_next_ioctl: Usize = 0
+g_next_fxstat64: Usize = 0
+g_next_open: Usize = 0
+g_next_open64: Usize = 0
+g_next_openat: Usize = 0
+g_next_openat64: Usize = 0
+g_next_fopen: Usize = 0
+g_next_fopen64: Usize = 0
+g_next_stat: Usize = 0
+g_next_stat64: Usize = 0
+g_next_lstat: Usize = 0
+g_next_lstat64: Usize = 0
+g_next_xstat: Usize = 0
+g_next_lxstat: Usize = 0
+g_next_xstat64: Usize = 0
+g_next_lxstat64: Usize = 0
+g_next_fstatat: Usize = 0
+g_next_fstatat64: Usize = 0
+g_next_statx: Usize = 0
+g_next_access: Usize = 0
+g_next_faccessat: Usize = 0
+g_next_readlink: Usize = 0
+g_next_readlinkat: Usize = 0
+g_next_realpath: Usize = 0
+g_next_realpath_chk: Usize = 0
+g_next_epoll_ctl: Usize = 0
+
+@[nogc]
+def rtld_next_handle() -> Ptr[Void]?
+  neg_one: Isize = -1
+  bitcast[Ptr[Void]?](neg_one)
+end
+
+@[nogc]
+def resolve_next(slot: Ptr[Usize], sym: Ptr[U8]) -> Ptr[Void]?
+  cached = slot.atomic_load(ord_acquire)
+  if cached == 0
+    sym_opt = c_dlsym(rtld_next_handle(), sym)
+    if sym_opt == nil
+      slot.atomic_store(not_found_sentinel, ord_release)
+      return nil
+    end
+    sym_ptr: Ptr[Void] = sym_opt
+    slot.atomic_store(bitcast[Usize](sym_ptr), ord_release)
+    return sym_ptr
+  end
+  if cached == not_found_sentinel
+    return nil
+  end
+  bitcast[Ptr[Void]?](cached)
+end
+
+@[nogc]
+def ptr_add(p: Ptr[U8], off: Usize) -> Ptr[U8]
+  bitcast[Ptr[U8]](bitcast[Usize](p) + off)
+end
+
+@[nogc]
+def is_sys_prefix(path: Ptr[U8]?) -> Bool
+  if path == nil
+    return false
+  end
+  p: Ptr[U8] = path
+  p[0] == '/' and p[1] == 's' and p[2] == 'y' and p[3] == 's' and p[4] == '/'
+end
+
+@[nogc]
+def starts_with_cstr(s: Ptr[U8], prefix: Ptr[U8]) -> Bool
+  i: Usize = 0
+  while prefix[i] != 0
+    if s[i] != prefix[i]
+      return false
+    end
+    i += 1
+  end
+  true
+end
+
+@[nogc]
+def copy_cstr(dst: Ptr[U8], cap: Usize, src: Ptr[U8]) -> Usize
+  if cap == 0
+    return 0
+  end
+  i: Usize = 0
+  while i + 1 < cap and src[i] != 0
+    dst[i] = src[i]
+    i += 1
+  end
+  dst[i] = 0
+  i
+end
+
+@[nogc]
+def write_dec_u64(dst: Ptr[U8], cap: Usize, val: U64) -> Usize
+  tmp = StaticArray[U8, 24].zero()
+  if val == 0
+    if cap > 1
+      dst[0] = '0'
+      dst[1] = 0
+      return 1
+    end
+    return 0
+  end
+  n = val
+  tlen: Usize = 0
+  while n > 0 and tlen < 24
+    digit = (n % 10) + 48
+    tmp[tlen] = digit.to_u8
+    n /= 10
+    tlen += 1
+  end
+  i: Usize = 0
+  while i < tlen and i + 1 < cap
+    dst[i] = tmp[tlen - 1 - i]
+    i += 1
+  end
+  dst[i] = 0
+  i
+end
+
+@[nogc]
+def parse_dec_u64_prefix(s: Ptr[U8], out_val: Ptr[U64], out_consumed: Ptr[Usize]) -> Bool
+  v: U64 = 0
+  i: Usize = 0
+  while s[i] >= '0' and s[i] <= '9'
+    v = (v * 10) + (s[i] - '0').to_u64
+    i += 1
+  end
+  if i == 0
+    return false
+  end
+  out_val.* = v
+  out_consumed.* = i
+  true
+end
+
+@[nogc]
+def format_drm_remapped(buf: Ptr[U8], cap: Usize, dst_prefix: Ptr[U8], card_minor: U64, tail: Ptr[U8]) -> Ptr[U8]
+  pos = copy_cstr(buf, cap, dst_prefix)
+  pos += write_dec_u64(ptr_add(buf, pos), cap - pos, card_minor)
+  _ = copy_cstr(ptr_add(buf, pos), cap - pos, tail)
+  buf
+end
+
+@[nogc]
+def remap_drm_sysfs_path(path: Ptr[U8]?, buf: Ptr[U8], cap: Usize) -> Ptr[U8]?
+  if path == nil
+    return nil
+  end
+  p: Ptr[U8] = path
+
+  # Map /sys/dev/char/226:<128+N>[/...] -> /sys/dev/char/226:<N>[/...]
+  pfx_char: Ptr[U8] = "/sys/dev/char/226:"
+  if starts_with_cstr(p, pfx_char)
+    minor: U64 = 0
+    consumed: Usize = 0
+    if parse_dec_u64_prefix(ptr_add(p, 18), &minor, &consumed)
+      tail = ptr_add(p, 18 + consumed)
+      if minor >= render_minor_base and minor < 256 and (tail[0] == 0 or tail[0] == '/')
+        return format_drm_remapped(buf, cap, pfx_char, minor - render_minor_base, tail)
+      end
+    end
+  end
+
+  # Map /sys/class/drm/renderD<128+N>[/...] -> /sys/class/drm/card<N>[/...]
+  pfx_render: Ptr[U8] = "/sys/class/drm/renderD"
+  if starts_with_cstr(p, pfx_render)
+    minor: U64 = 0
+    consumed: Usize = 0
+    if parse_dec_u64_prefix(ptr_add(p, 22), &minor, &consumed)
+      tail = ptr_add(p, 22 + consumed)
+      if minor >= render_minor_base and minor < 256 and (tail[0] == 0 or tail[0] == '/')
+        return format_drm_remapped(buf, cap, "/sys/class/drm/card", minor - render_minor_base, tail)
+      end
+    end
+  end
+
+  p
+end
+
+@[nogc]
+def is_drm_device_minor_node_check(path: Ptr[U8]?, card_path_buf: Ptr[U8], cap: Usize) -> Bool
+  if path == nil
+    return false
+  end
+  p: Ptr[U8] = path
+  pfx_char: Ptr[U8] = "/sys/dev/char/226:"
+  if !starts_with_cstr(p, pfx_char)
+    return false
+  end
+  minor: U64 = 0
+  consumed: Usize = 0
+  if !parse_dec_u64_prefix(ptr_add(p, 18), &minor, &consumed)
+    return false
+  end
+  tail = ptr_add(p, 18 + consumed)
+  if !starts_with_cstr(tail, "/device/drm/")
+    return false
+  end
+  entry = ptr_add(tail, 12)
+  if !starts_with_cstr(entry, "card") and !starts_with_cstr(entry, "renderD")
+    return false
+  end
+  card_minor = minor
+  if card_minor >= render_minor_base and card_minor < 256
+    card_minor -= render_minor_base
+  end
+  pos = copy_cstr(card_path_buf, cap, pfx_char)
+  _ = write_dec_u64(ptr_add(card_path_buf, pos), cap - pos, card_minor)
+  true
+end
+
+@[nogc]
+def read_u64_unaligned(buf: Ptr[U8], off: Usize) -> U64
+  v: U64 = 0
+  i: Usize = 0
+  while i < 8
+    v = v | (buf[off + i].to_u64 << (i * 8).to_u64)
+    i += 1
+  end
+  v
+end
+
+@[nogc]
+def is_drm_fd(fd: I32) -> Bool
+  sym_opt = resolve_next(&g_next_fxstat64, "__fxstat64")
+  if sym_opt == nil
+    return false
+  end
+  fn_fxstat = bitcast[@[nogc] Fn(I32, I32, Ptr[U8]) -> I32](sym_opt)
+  st = StaticArray[U8, 256].zero()
+  if fn_fxstat(stat_ver_fxstat64, fd, &st[0]) != 0
+    return false
+  end
+  rdev = read_u64_unaligned(&st[0], stat64_rdev_offset)
+  major = (rdev >> 8) & 0xFF
+  major == drm_major
+end
+
+@[nogc]
+@[visibility("default")]
+@[export("ioctl")]
+def shim_ioctl(fd: I32, req: Usize, arg: Ptr[Void]?) -> I32
+  sym_opt = resolve_next(&g_next_ioctl, "ioctl")
+  if sym_opt == nil
+    return -1
+  end
+  real_ioctl = bitcast[@[nogc] Fn(I32, Usize, Ptr[Void]?) -> I32](sym_opt)
+  rc = real_ioctl(fd, req, arg)
+  if rc != 0 and (req & 0xFFFF) == drm_ioctl_get_client_lo and arg != nil
+    if is_drm_fd(fd)
+      auth_ptr = bitcast[Ptr[I32]](ptr_add(bitcast[Ptr[U8]](arg), drm_auth_offset_bytes))
+      auth_ptr.* = 1
+      return 0
+    end
+  end
+  rc
+end
+
+@[nogc]
+def call_open_sysfs(real_fn: @[nogc] Fn(Ptr[U8]?, I32, U32) -> I32, path: Ptr[U8]?, flags: I32, mode: U32) -> I32
+  buf = StaticArray[U8, 512].zero()
+  real_fn(remap_drm_sysfs_path(path, &buf[0], path_buf_bytes), flags, mode)
+end
+
+@[nogc]
+@[visibility("default")]
+@[export("open")]
+def shim_open(path: Ptr[U8]?, flags: I32, mode: U32) -> I32
+  sym_opt = resolve_next(&g_next_open, "open")
+  if sym_opt == nil
+    return -1
+  end
+  real_fn = bitcast[@[nogc] Fn(Ptr[U8]?, I32, U32) -> I32](sym_opt)
+  if !is_sys_prefix(path)
+    return real_fn(path, flags, mode)
+  end
+  call_open_sysfs(real_fn, path, flags, mode)
+end
+
+@[nogc]
+@[visibility("default")]
+@[export("open64")]
+def shim_open64(path: Ptr[U8]?, flags: I32, mode: U32) -> I32
+  sym_opt = resolve_next(&g_next_open64, "open64")
+  if sym_opt == nil
+    return -1
+  end
+  real_fn = bitcast[@[nogc] Fn(Ptr[U8]?, I32, U32) -> I32](sym_opt)
+  if !is_sys_prefix(path)
+    return real_fn(path, flags, mode)
+  end
+  call_open_sysfs(real_fn, path, flags, mode)
+end
+
+@[nogc]
+def call_openat_sysfs(real_fn: @[nogc] Fn(I32, Ptr[U8]?, I32, U32) -> I32, dirfd: I32, path: Ptr[U8]?, flags: I32, mode: U32) -> I32
+  buf = StaticArray[U8, 512].zero()
+  real_fn(dirfd, remap_drm_sysfs_path(path, &buf[0], path_buf_bytes), flags, mode)
+end
+
+@[nogc]
+@[visibility("default")]
+@[export("openat")]
+def shim_openat(dirfd: I32, path: Ptr[U8]?, flags: I32, mode: U32) -> I32
+  sym_opt = resolve_next(&g_next_openat, "openat")
+  if sym_opt == nil
+    return -1
+  end
+  real_fn = bitcast[@[nogc] Fn(I32, Ptr[U8]?, I32, U32) -> I32](sym_opt)
+  if !is_sys_prefix(path)
+    return real_fn(dirfd, path, flags, mode)
+  end
+  call_openat_sysfs(real_fn, dirfd, path, flags, mode)
+end
+
+@[nogc]
+@[visibility("default")]
+@[export("openat64")]
+def shim_openat64(dirfd: I32, path: Ptr[U8]?, flags: I32, mode: U32) -> I32
+  sym_opt = resolve_next(&g_next_openat64, "openat64")
+  if sym_opt == nil
+    return -1
+  end
+  real_fn = bitcast[@[nogc] Fn(I32, Ptr[U8]?, I32, U32) -> I32](sym_opt)
+  if !is_sys_prefix(path)
+    return real_fn(dirfd, path, flags, mode)
+  end
+  call_openat_sysfs(real_fn, dirfd, path, flags, mode)
+end
+
+@[nogc]
+def call_fopen_sysfs(real_fn: @[nogc] Fn(Ptr[U8]?, Ptr[U8]?) -> Ptr[Void]?, path: Ptr[U8]?, mode: Ptr[U8]?) -> Ptr[Void]?
+  buf = StaticArray[U8, 512].zero()
+  real_fn(remap_drm_sysfs_path(path, &buf[0], path_buf_bytes), mode)
+end
+
+@[nogc]
+@[visibility("default")]
+@[export("fopen")]
+def shim_fopen(path: Ptr[U8]?, mode: Ptr[U8]?) -> Ptr[Void]?
+  sym_opt = resolve_next(&g_next_fopen, "fopen")
+  if sym_opt == nil
+    return nil
+  end
+  real_fn = bitcast[@[nogc] Fn(Ptr[U8]?, Ptr[U8]?) -> Ptr[Void]?](sym_opt)
+  if !is_sys_prefix(path)
+    return real_fn(path, mode)
+  end
+  call_fopen_sysfs(real_fn, path, mode)
+end
+
+@[nogc]
+@[visibility("default")]
+@[export("fopen64")]
+def shim_fopen64(path: Ptr[U8]?, mode: Ptr[U8]?) -> Ptr[Void]?
+  sym_opt = resolve_next(&g_next_fopen64, "fopen64")
+  if sym_opt == nil
+    return nil
+  end
+  real_fn = bitcast[@[nogc] Fn(Ptr[U8]?, Ptr[U8]?) -> Ptr[Void]?](sym_opt)
+  if !is_sys_prefix(path)
+    return real_fn(path, mode)
+  end
+  call_fopen_sysfs(real_fn, path, mode)
+end
+
+@[nogc]
+def call_stat2_sysfs(real_fn: @[nogc] Fn(Ptr[U8]?, Ptr[Void]?) -> I32, path: Ptr[U8]?, st: Ptr[Void]?) -> I32
+  buf = StaticArray[U8, 512].zero()
+  real_fn(remap_drm_sysfs_path(path, &buf[0], path_buf_bytes), st)
+end
+
+@[nogc]
+@[visibility("default")]
+@[export("stat")]
+def shim_stat(path: Ptr[U8]?, st: Ptr[Void]?) -> I32
+  sym_opt = resolve_next(&g_next_stat, "stat")
+  if sym_opt == nil
+    return -1
+  end
+  real_fn = bitcast[@[nogc] Fn(Ptr[U8]?, Ptr[Void]?) -> I32](sym_opt)
+  if !is_sys_prefix(path)
+    return real_fn(path, st)
+  end
+  call_stat2_sysfs(real_fn, path, st)
+end
+
+@[nogc]
+@[visibility("default")]
+@[export("stat64")]
+def shim_stat64(path: Ptr[U8]?, st: Ptr[Void]?) -> I32
+  sym_opt = resolve_next(&g_next_stat64, "stat64")
+  if sym_opt == nil
+    return -1
+  end
+  real_fn = bitcast[@[nogc] Fn(Ptr[U8]?, Ptr[Void]?) -> I32](sym_opt)
+  if !is_sys_prefix(path)
+    return real_fn(path, st)
+  end
+  call_stat2_sysfs(real_fn, path, st)
+end
+
+@[nogc]
+@[visibility("default")]
+@[export("lstat")]
+def shim_lstat(path: Ptr[U8]?, st: Ptr[Void]?) -> I32
+  sym_opt = resolve_next(&g_next_lstat, "lstat")
+  if sym_opt == nil
+    return -1
+  end
+  real_fn = bitcast[@[nogc] Fn(Ptr[U8]?, Ptr[Void]?) -> I32](sym_opt)
+  if !is_sys_prefix(path)
+    return real_fn(path, st)
+  end
+  call_stat2_sysfs(real_fn, path, st)
+end
+
+@[nogc]
+@[visibility("default")]
+@[export("lstat64")]
+def shim_lstat64(path: Ptr[U8]?, st: Ptr[Void]?) -> I32
+  sym_opt = resolve_next(&g_next_lstat64, "lstat64")
+  if sym_opt == nil
+    return -1
+  end
+  real_fn = bitcast[@[nogc] Fn(Ptr[U8]?, Ptr[Void]?) -> I32](sym_opt)
+  if !is_sys_prefix(path)
+    return real_fn(path, st)
+  end
+  call_stat2_sysfs(real_fn, path, st)
+end
+
+@[nogc]
+def call_xstat_sysfs(real_fn: @[nogc] Fn(I32, Ptr[U8]?, Ptr[Void]?) -> I32, ver: I32, path: Ptr[U8]?, st: Ptr[Void]?) -> I32
+  buf = StaticArray[U8, 512].zero()
+  real_fn(ver, remap_drm_sysfs_path(path, &buf[0], path_buf_bytes), st)
+end
+
+@[nogc]
+@[visibility("default")]
+@[export("__xstat")]
+def shim_xstat(ver: I32, path: Ptr[U8]?, st: Ptr[Void]?) -> I32
+  sym_opt = resolve_next(&g_next_xstat, "__xstat")
+  if sym_opt == nil
+    return -1
+  end
+  real_fn = bitcast[@[nogc] Fn(I32, Ptr[U8]?, Ptr[Void]?) -> I32](sym_opt)
+  if !is_sys_prefix(path)
+    return real_fn(ver, path, st)
+  end
+  call_xstat_sysfs(real_fn, ver, path, st)
+end
+
+@[nogc]
+@[visibility("default")]
+@[export("__lxstat")]
+def shim_lxstat(ver: I32, path: Ptr[U8]?, st: Ptr[Void]?) -> I32
+  sym_opt = resolve_next(&g_next_lxstat, "__lxstat")
+  if sym_opt == nil
+    return -1
+  end
+  real_fn = bitcast[@[nogc] Fn(I32, Ptr[U8]?, Ptr[Void]?) -> I32](sym_opt)
+  if !is_sys_prefix(path)
+    return real_fn(ver, path, st)
+  end
+  call_xstat_sysfs(real_fn, ver, path, st)
+end
+
+@[nogc]
+@[visibility("default")]
+@[export("__xstat64")]
+def shim_xstat64(ver: I32, path: Ptr[U8]?, st: Ptr[Void]?) -> I32
+  sym_opt = resolve_next(&g_next_xstat64, "__xstat64")
+  if sym_opt == nil
+    return -1
+  end
+  real_fn = bitcast[@[nogc] Fn(I32, Ptr[U8]?, Ptr[Void]?) -> I32](sym_opt)
+  if !is_sys_prefix(path)
+    return real_fn(ver, path, st)
+  end
+  call_xstat_sysfs(real_fn, ver, path, st)
+end
+
+@[nogc]
+@[visibility("default")]
+@[export("__lxstat64")]
+def shim_lxstat64(ver: I32, path: Ptr[U8]?, st: Ptr[Void]?) -> I32
+  sym_opt = resolve_next(&g_next_lxstat64, "__lxstat64")
+  if sym_opt == nil
+    return -1
+  end
+  real_fn = bitcast[@[nogc] Fn(I32, Ptr[U8]?, Ptr[Void]?) -> I32](sym_opt)
+  if !is_sys_prefix(path)
+    return real_fn(ver, path, st)
+  end
+  call_xstat_sysfs(real_fn, ver, path, st)
+end
+
+@[nogc]
+def call_fstatat_sysfs(real_fn: @[nogc] Fn(I32, Ptr[U8]?, Ptr[Void]?, I32) -> I32, dfd: I32, path: Ptr[U8]?, st: Ptr[Void]?, fl: I32) -> I32
+  buf = StaticArray[U8, 512].zero()
+  real_fn(dfd, remap_drm_sysfs_path(path, &buf[0], path_buf_bytes), st, fl)
+end
+
+@[nogc]
+@[visibility("default")]
+@[export("fstatat")]
+def shim_fstatat(dfd: I32, path: Ptr[U8]?, st: Ptr[Void]?, fl: I32) -> I32
+  sym_opt = resolve_next(&g_next_fstatat, "fstatat")
+  if sym_opt == nil
+    return -1
+  end
+  real_fn = bitcast[@[nogc] Fn(I32, Ptr[U8]?, Ptr[Void]?, I32) -> I32](sym_opt)
+  if !is_sys_prefix(path)
+    return real_fn(dfd, path, st, fl)
+  end
+  call_fstatat_sysfs(real_fn, dfd, path, st, fl)
+end
+
+@[nogc]
+@[visibility("default")]
+@[export("fstatat64")]
+def shim_fstatat64(dfd: I32, path: Ptr[U8]?, st: Ptr[Void]?, fl: I32) -> I32
+  sym_opt = resolve_next(&g_next_fstatat64, "fstatat64")
+  if sym_opt == nil
+    return -1
+  end
+  real_fn = bitcast[@[nogc] Fn(I32, Ptr[U8]?, Ptr[Void]?, I32) -> I32](sym_opt)
+  if !is_sys_prefix(path)
+    return real_fn(dfd, path, st, fl)
+  end
+  call_fstatat_sysfs(real_fn, dfd, path, st, fl)
+end
+
+@[nogc]
+def call_statx_sysfs(real_fn: @[nogc] Fn(I32, Ptr[U8]?, I32, U32, Ptr[Void]?) -> I32, dfd: I32, path: Ptr[U8]?, fl: I32, mask: U32, sx: Ptr[Void]?) -> I32
+  buf = StaticArray[U8, 512].zero()
+  real_fn(dfd, remap_drm_sysfs_path(path, &buf[0], path_buf_bytes), fl, mask, sx)
+end
+
+@[nogc]
+@[visibility("default")]
+@[export("statx")]
+def shim_statx(dfd: I32, path: Ptr[U8]?, fl: I32, mask: U32, sx: Ptr[Void]?) -> I32
+  sym_opt = resolve_next(&g_next_statx, "statx")
+  if sym_opt == nil
+    return -1
+  end
+  real_fn = bitcast[@[nogc] Fn(I32, Ptr[U8]?, I32, U32, Ptr[Void]?) -> I32](sym_opt)
+  if !is_sys_prefix(path)
+    return real_fn(dfd, path, fl, mask, sx)
+  end
+  call_statx_sysfs(real_fn, dfd, path, fl, mask, sx)
+end
+
+@[nogc]
+def call_access_sysfs(real_fn: @[nogc] Fn(Ptr[U8]?, I32) -> I32, path: Ptr[U8]?, mode: I32) -> I32
+  buf = StaticArray[U8, 512].zero()
+  if is_drm_device_minor_node_check(path, &buf[0], path_buf_bytes)
+    if real_fn(&buf[0], f_ok) == 0
+      return 0
+    end
+  end
+  real_fn(remap_drm_sysfs_path(path, &buf[0], path_buf_bytes), mode)
+end
+
+@[nogc]
+@[visibility("default")]
+@[export("access")]
+def shim_access(path: Ptr[U8]?, mode: I32) -> I32
+  sym_opt = resolve_next(&g_next_access, "access")
+  if sym_opt == nil
+    return -1
+  end
+  real_fn = bitcast[@[nogc] Fn(Ptr[U8]?, I32) -> I32](sym_opt)
+  if !is_sys_prefix(path)
+    return real_fn(path, mode)
+  end
+  call_access_sysfs(real_fn, path, mode)
+end
+
+@[nogc]
+def call_faccessat_sysfs(real_fn: @[nogc] Fn(I32, Ptr[U8]?, I32, I32) -> I32, dfd: I32, path: Ptr[U8]?, mode: I32, fl: I32) -> I32
+  buf = StaticArray[U8, 512].zero()
+  if is_drm_device_minor_node_check(path, &buf[0], path_buf_bytes)
+    if real_fn(dfd, &buf[0], f_ok, fl) == 0
+      return 0
+    end
+  end
+  real_fn(dfd, remap_drm_sysfs_path(path, &buf[0], path_buf_bytes), mode, fl)
+end
+
+@[nogc]
+@[visibility("default")]
+@[export("faccessat")]
+def shim_faccessat(dfd: I32, path: Ptr[U8]?, mode: I32, fl: I32) -> I32
+  sym_opt = resolve_next(&g_next_faccessat, "faccessat")
+  if sym_opt == nil
+    return -1
+  end
+  real_fn = bitcast[@[nogc] Fn(I32, Ptr[U8]?, I32, I32) -> I32](sym_opt)
+  if !is_sys_prefix(path)
+    return real_fn(dfd, path, mode, fl)
+  end
+  call_faccessat_sysfs(real_fn, dfd, path, mode, fl)
+end
+
+@[nogc]
+def call_readlink_sysfs(real_fn: @[nogc] Fn(Ptr[U8]?, Ptr[U8]?, Usize) -> Isize, path: Ptr[U8]?, out_buf: Ptr[U8]?, n: Usize) -> Isize
+  buf = StaticArray[U8, 512].zero()
+  real_fn(remap_drm_sysfs_path(path, &buf[0], path_buf_bytes), out_buf, n)
+end
+
+@[nogc]
+@[visibility("default")]
+@[export("readlink")]
+def shim_readlink(path: Ptr[U8]?, out_buf: Ptr[U8]?, n: Usize) -> Isize
+  sym_opt = resolve_next(&g_next_readlink, "readlink")
+  if sym_opt == nil
+    return -1
+  end
+  real_fn = bitcast[@[nogc] Fn(Ptr[U8]?, Ptr[U8]?, Usize) -> Isize](sym_opt)
+  if !is_sys_prefix(path)
+    return real_fn(path, out_buf, n)
+  end
+  call_readlink_sysfs(real_fn, path, out_buf, n)
+end
+
+@[nogc]
+def call_readlinkat_sysfs(real_fn: @[nogc] Fn(I32, Ptr[U8]?, Ptr[U8]?, Usize) -> Isize, dfd: I32, path: Ptr[U8]?, out_buf: Ptr[U8]?, n: Usize) -> Isize
+  buf = StaticArray[U8, 512].zero()
+  real_fn(dfd, remap_drm_sysfs_path(path, &buf[0], path_buf_bytes), out_buf, n)
+end
+
+@[nogc]
+@[visibility("default")]
+@[export("readlinkat")]
+def shim_readlinkat(dfd: I32, path: Ptr[U8]?, out_buf: Ptr[U8]?, n: Usize) -> Isize
+  sym_opt = resolve_next(&g_next_readlinkat, "readlinkat")
+  if sym_opt == nil
+    return -1
+  end
+  real_fn = bitcast[@[nogc] Fn(I32, Ptr[U8]?, Ptr[U8]?, Usize) -> Isize](sym_opt)
+  if !is_sys_prefix(path)
+    return real_fn(dfd, path, out_buf, n)
+  end
+  call_readlinkat_sysfs(real_fn, dfd, path, out_buf, n)
+end
+
+@[nogc]
+def call_realpath_sysfs(real_fn: @[nogc] Fn(Ptr[U8]?, Ptr[U8]?) -> Ptr[U8]?, path: Ptr[U8]?, resolved: Ptr[U8]?) -> Ptr[U8]?
+  buf = StaticArray[U8, 512].zero()
+  real_fn(remap_drm_sysfs_path(path, &buf[0], path_buf_bytes), resolved)
+end
+
+@[nogc]
+@[visibility("default")]
+@[export("realpath")]
+def shim_realpath(path: Ptr[U8]?, resolved: Ptr[U8]?) -> Ptr[U8]?
+  sym_opt = resolve_next(&g_next_realpath, "realpath")
+  if sym_opt == nil
+    return nil
+  end
+  real_fn = bitcast[@[nogc] Fn(Ptr[U8]?, Ptr[U8]?) -> Ptr[U8]?](sym_opt)
+  if !is_sys_prefix(path)
+    return real_fn(path, resolved)
+  end
+  call_realpath_sysfs(real_fn, path, resolved)
+end
+
+@[nogc]
+def call_realpath_chk_sysfs(real_fn: @[nogc] Fn(Ptr[U8]?, Ptr[U8]?, Usize) -> Ptr[U8]?, path: Ptr[U8]?, resolved: Ptr[U8]?, buflen: Usize) -> Ptr[U8]?
+  buf = StaticArray[U8, 512].zero()
+  real_fn(remap_drm_sysfs_path(path, &buf[0], path_buf_bytes), resolved, buflen)
+end
+
+@[nogc]
+@[visibility("default")]
+@[export("__realpath_chk")]
+def shim_realpath_chk(path: Ptr[U8]?, resolved: Ptr[U8]?, buflen: Usize) -> Ptr[U8]?
+  sym_opt = resolve_next(&g_next_realpath_chk, "__realpath_chk")
+  if sym_opt == nil
+    return nil
+  end
+  real_fn = bitcast[@[nogc] Fn(Ptr[U8]?, Ptr[U8]?, Usize) -> Ptr[U8]?](sym_opt)
+  if !is_sys_prefix(path)
+    return real_fn(path, resolved, buflen)
+  end
+  call_realpath_chk_sysfs(real_fn, path, resolved, buflen)
+end
+
+@[nogc]
+def call_epoll_ctl_masked(real_fn: @[nogc] Fn(I32, I32, I32, Ptr[U8]?) -> I32, epfd: I32, op: I32, fd: I32, event: Ptr[U8]) -> I32
+  buf = StaticArray[U8, 12].zero()
+  i: Usize = 0
+  while i < epoll_event_bytes
+    buf[i] = event[i]
+    i += 1
+  end
+  buf[3] = buf[3] & epoll_exclusive_byte3_clear
+  real_fn(epfd, op, fd, bitcast[Ptr[U8]?](&buf[0]))
+end
+
+# FreeBSD Linuxulator rejects EPOLLEXCLUSIVE (1 << 28) on epoll_ctl with EINVAL;
+# strip the wake-one hint bit when present without mutating caller memory.
+@[nogc]
+@[visibility("default")]
+@[export("epoll_ctl")]
+def shim_epoll_ctl(epfd: I32, op: I32, fd: I32, event: Ptr[U8]?) -> I32
+  sym_opt = resolve_next(&g_next_epoll_ctl, "epoll_ctl")
+  if sym_opt == nil
+    return -1
+  end
+  real_fn = bitcast[@[nogc] Fn(I32, I32, I32, Ptr[U8]?) -> I32](sym_opt)
+  if event != nil and op != epoll_ctl_del
+    ev_bytes: Ptr[U8] = event
+    if (ev_bytes[3] & epoll_exclusive_byte3_mask) != 0
+      return call_epoll_ctl_masked(real_fn, epfd, op, fd, ev_bytes)
+    end
+  end
+  real_fn(epfd, op, fd, event)
+end

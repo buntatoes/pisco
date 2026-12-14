@@ -70,11 +70,49 @@ pub fn build(b: *std.Build) void {
     // 1. Native H control-plane binaries (pisco launcher, pisco-regress, pisco-clean) compiled via hlc
     // with x86-64-v2 baseline and linked via Zig for glibc 2.31 portability.
     if (with_h) {
+        const h_step = b.step("h", "Build native H launcher, tools, and Linuxulator preload shims");
         const hlc_bin = resolveHCompiler(b);
         const h_rt_obj = resolveHRuntimeObj(b);
         const h_cpu: ?[]const u8 = switch (target.result.cpu.arch) {
             .x86_64 => "x86-64-v2",
             else => null,
+        };
+        const all_h_deps = [_][]const u8{
+            "h/cmd/pisco/main.hln",
+            "h/cmd/pisco_clean/clean_lib.hln",
+            "h/cmd/pisco_clean/main.hln",
+            "h/cmd/pisco_regress/main.hln",
+            "h/cmd/pisco_regress/regress_lib.hln",
+            "h/internal/distro.hln",
+            "h/internal/fsutil.hln",
+            "h/internal/gamefixes/engines.hln",
+            "h/internal/gamefixes/engines/generic.hln",
+            "h/internal/gamefixes/engines/sdl_love.hln",
+            "h/internal/gamefixes/engines/source.hln",
+            "h/internal/gamefixes/engines/ue4.hln",
+            "h/internal/gamefixes/engines/ue5.hln",
+            "h/internal/gamefixes/engines/unity.hln",
+            "h/internal/gamefixes/gamefixes.hln",
+            "h/internal/gamefixes/games/g2379780_balatro.hln",
+            "h/internal/gamefixes/games/g2784470_9kings.hln",
+            "h/internal/gamefixes/games/g374320_ds3.hln",
+            "h/internal/gamefixes/games/g548430_drg.hln",
+            "h/internal/gamefixes/games/g550_l4d2.hln",
+            "h/internal/gamefixes/games/g739630_phasmophobia.hln",
+            "h/internal/gamefixes/types.hln",
+            "h/internal/gpu_nvidia.hln",
+            "h/internal/gpu_vendors.hln",
+            "h/internal/launcher.hln",
+            "h/internal/linux_target.hln",
+            "h/internal/pe.hln",
+            "h/internal/posix.hln",
+            "h/internal/quirks.hln",
+            "h/internal/reg.hln",
+            "h/internal/settings.hln",
+            "h/internal/steampipe.hln",
+            "h/internal/steamrt.hln",
+            "h/lxshim/main.hln",
+            "h/lxshim/pdev.hln",
         };
         const h_bins = [_]struct { name: []const u8, entry: []const u8 }{
             .{ .name = "pisco", .entry = "h/cmd/pisco/main.hln" },
@@ -90,6 +128,9 @@ pub fn build(b: *std.Build) void {
             cmd.addFileArg(b.path(hb.entry));
             cmd.addArg("-o");
             const obj_file = cmd.addOutputFileArg(b.fmt("{s}.o", .{hb.name}));
+            for (all_h_deps) |dep| {
+                cmd.addFileInput(b.path(dep));
+            }
 
             const h_mod = b.createModule(.{
                 .target = target,
@@ -110,6 +151,115 @@ pub fn build(b: *std.Build) void {
                 .root_module = h_mod,
             });
             b.installArtifact(h_exe);
+            const h_install = b.addInstallArtifact(h_exe, .{});
+            h_step.dependOn(&h_install.step);
+        }
+
+        // 1b. Native H FreeBSD Linuxulator preload shims (32-bit and 64-bit Linux ELF)
+        const LxShimArch = struct {
+            hlc_triple: []const u8,
+            cpu: ?[]const u8,
+            arch: std.Target.Cpu.Arch,
+            lib_dir: []const u8,
+            obj_name: []const u8,
+        };
+        const lxshim_arches = [_]LxShimArch{
+            .{
+                .hlc_triple = "x86_64-unknown-linux-gnu",
+                .cpu = "x86-64-v2",
+                .arch = .x86_64,
+                .lib_dir = "lib/linux/lib64",
+                .obj_name = "pisco_lxshim_x86_64.o",
+            },
+            .{
+                .hlc_triple = "i386-unknown-linux-gnu",
+                .cpu = null,
+                .arch = .x86,
+                .lib_dir = "lib/linux/lib",
+                .obj_name = "pisco_lxshim_i386.o",
+            },
+        };
+        for (lxshim_arches) |la| {
+            const shim_cmd = b.addSystemCommand(&.{ hlc_bin, "--no-gc", "-c", "--shared", "--pic", "--visibility", "hidden", "--target", la.hlc_triple, "-O2" });
+            if (la.cpu) |cpu| {
+                shim_cmd.addArgs(&.{ "--cpu", cpu });
+            }
+            shim_cmd.addFileArg(b.path("h/lxshim/main.hln"));
+            shim_cmd.addArg("-o");
+            const shim_obj = shim_cmd.addOutputFileArg(la.obj_name);
+
+            const lx_target = b.resolveTargetQuery(.{
+                .cpu_arch = la.arch,
+                .cpu_model = if (la.arch == .x86_64) .{ .explicit = &std.Target.x86.cpu.x86_64_v2 } else .determined_by_arch_os,
+                .os_tag = .linux,
+                .abi = .gnu,
+                .glibc_version = .{ .major = 2, .minor = 31, .patch = 0 },
+            });
+            const shim_mod = b.createModule(.{
+                .target = lx_target,
+                .optimize = optimize,
+                .link_libc = true,
+                .strip = (optimize != .debug),
+            });
+            shim_mod.addObjectFile(shim_obj);
+            shim_mod.linkSystemLibrary("dl", .{});
+
+            const shim_so = b.addLibrary(.{
+                .name = "pisco_lxshim",
+                .root_module = shim_mod,
+                .linkage = .dynamic,
+            });
+            const install_shim = b.addInstallFileWithDir(
+                shim_so.getEmittedBin(),
+                .{ .custom = la.lib_dir },
+                "libpisco_lxshim.so",
+            );
+            b.getInstallStep().dependOn(&install_shim.step);
+            h_step.dependOn(&install_shim.step);
+
+            const pdev_cmd = b.addSystemCommand(&.{ hlc_bin, "--no-gc", "-c", "--shared", "--pic", "--visibility", "hidden", "--target", la.hlc_triple, "-O2" });
+            if (la.cpu) |cpu| {
+                pdev_cmd.addArgs(&.{ "--cpu", cpu });
+            }
+            pdev_cmd.addFileArg(b.path("h/lxshim/pdev.hln"));
+            pdev_cmd.addArg("-o");
+            const pdev_obj = pdev_cmd.addOutputFileArg(b.fmt("pdev_{s}", .{la.obj_name}));
+
+            const pdev_mod = b.createModule(.{
+                .target = lx_target,
+                .optimize = optimize,
+                .link_libc = true,
+                .strip = (optimize != .debug),
+            });
+            pdev_mod.addObjectFile(pdev_obj);
+
+            const pdev_so = b.addLibrary(.{
+                .name = "pdev",
+                .root_module = pdev_mod,
+                .linkage = .dynamic,
+                .version = .{ .major = 1, .minor = 0, .patch = 0 },
+            });
+            const install_pdev1 = b.addInstallFileWithDir(
+                pdev_so.getEmittedBin(),
+                .{ .custom = la.lib_dir },
+                "libpdev.so.1",
+            );
+            const install_udev1 = b.addInstallFileWithDir(
+                pdev_so.getEmittedBin(),
+                .{ .custom = la.lib_dir },
+                "libudev.so.1",
+            );
+            const install_udev0 = b.addInstallFileWithDir(
+                pdev_so.getEmittedBin(),
+                .{ .custom = la.lib_dir },
+                "libudev.so.0",
+            );
+            b.getInstallStep().dependOn(&install_pdev1.step);
+            b.getInstallStep().dependOn(&install_udev1.step);
+            b.getInstallStep().dependOn(&install_udev0.step);
+            h_step.dependOn(&install_pdev1.step);
+            h_step.dependOn(&install_udev1.step);
+            h_step.dependOn(&install_udev0.step);
         }
     }
 

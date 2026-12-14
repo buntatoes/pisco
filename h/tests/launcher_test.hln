@@ -5,8 +5,10 @@ import "std/test" as t
 import "std/fs" as fs
 import "std/map" as map
 import "std/path" as path
+import "std/str" as str
 import "internal/fsutil" as fsutil
 import "internal/launcher" as launcher
+import "internal/linux_target" as lx
 import "internal/pe" as pe
 import "internal/posix" as posix
 
@@ -170,4 +172,78 @@ def test_update_builtin_libs_replaces_foreign_wine_and_preserves_native() -> Voi
   t.assert(pe.is_shochu_builtin_dll(path.join(pfx_sys32, "ntdll.dll")), "foreign Wine ntdll replaced")
   t.assert(pe.is_shochu_builtin_dll(path.join(pfx_sys32, "advapi32.dll")), "foreign Wine advapi32 symlink replaced")
   t.assert(!pe.is_shochu_builtin_dll(path.join(pfx_sys32, "vcruntime140.dll")), "genuine native vcruntime140 preserved")
+end
+
+def test_init_linux_session_skips_windows_prefix_and_sets_source_pins() -> Void
+  tmp_opt = posix.make_temp_dir("pisco-lx-sess-test-")
+  t.assert(tmp_opt != nil, "create temp dir")
+  if tmp_opt == nil
+    return
+  end
+  tmp = tmp_opt
+  defer fs.remove_all(tmp)
+
+  pisco_root = path.join(tmp, "pisco")
+  _ = fs.mkdir_all(path.join(pisco_root, "files/lib/linux/lib"))
+  _ = fs.mkdir_all(path.join(pisco_root, "files/lib/linux/lib64"))
+  _ = fs.write_file(path.join(pisco_root, "files/lib/linux/lib/libpisco_lxshim.so"), "ELF32")
+  _ = fs.write_file(path.join(pisco_root, "files/lib/linux/lib64/libpisco_lxshim.so"), "ELF64")
+  _ = fs.write_file(path.join(pisco_root, "files/lib/linux/lib/libpdev.so.1"), "PDEV32")
+  _ = fs.write_file(path.join(pisco_root, "files/lib/linux/lib64/libpdev.so.1"), "PDEV64")
+
+  compat_root = path.join(tmp, "compat/550")
+  steam_root = path.join(tmp, "Steam")
+  rt_dir = path.join(steam_root, "steamapps/common/LegacySteamRuntime/steam-runtime/i386/usr/lib/i386-linux-gnu")
+  _ = fs.mkdir_all(path.join(steam_root, "linux32"))
+  _ = fs.mkdir_all(rt_dir)
+  _ = fs.write_file(path.join(steam_root, "linux32/steamclient.so"), "so")
+  _ = fs.write_file(path.join(rt_dir, "libpango-1.0.so.0"), "so")
+  _ = fs.write_file(path.join(rt_dir, "libpangocairo-1.0.so.0"), "so")
+  _ = fs.write_file(path.join(rt_dir, "libpangoft2-1.0.so.0"), "so")
+
+  game_dir = path.join(tmp, "L4D2")
+  _ = fs.mkdir_all(path.join(game_dir, "bin"))
+
+  orig = StrMap.new()
+  orig.set("SteamAppId", "550")
+  orig.set("STEAM_COMPAT_CLIENT_INSTALL_PATH", steam_root)
+  orig.set("STEAM_COMPAT_INSTALL_PATH", game_dir)
+  orig.set("LSU_LINUX_LD_LIBRARY_PATH", "/custom/game/lib")
+
+  p = Pisco.new(pisco_root, orig)
+  c = CompatData.new(compat_root)
+  s = Session.new(orig)
+  ti = TargetInfo.new(TargetKind.linux_script, 32, path.join(game_dir, "hl2.sh"), "/compat/linux/bin/bash", ["/compat/linux/bin/bash", path.join(game_dir, "hl2.sh")])
+
+  t.assert(s.init_linux_session(p, c, ti), "init_linux_session succeeds")
+  t.assert(!fsutil.is_dir(path.join(compat_root, "pfx/drive_c")), "no Windows pfx/drive_c created")
+  t.assert(!s.env_map.has("SHOCHUPREFIX"), "SHOCHUPREFIX unset in linux mode")
+  t.assert(!s.env_map.has("SHOCHUDLLPATH"), "SHOCHUDLLPATH unset in linux mode")
+  t.assert_eq_str(s.env_map.get("PISCO_ENGINE") ?? "", "source", "550 resolved Source engine")
+  t.assert(str.contains(s.env_map.get("LD_LIBRARY_PATH") ?? "", "linux_pins/32"), "Source pango pins wired into LD_LIBRARY_PATH")
+  if Target.os == "freebsd"
+    t.assert(str.contains(s.env_map.get("LD_LIBRARY_PATH") ?? "", "files/lib/linux/lib"), "Pisco H libpdev dir wired on FreeBSD")
+    t.assert_eq_str(s.env_map.get("PISCO_LINUX_STACK_KIB") ?? "", "2048", "FreeBSD 32-bit Linux target gets 2048 KiB stack cap")
+  end
+end
+
+def test_sanitize_freebsd_windows_env_strips_linux_preload_and_lsu() -> Void
+  em = StrMap.new()
+  em.set("LD_PRELOAD", "/compat/linux/foo.so:/home/user/ubuntu12_32/gameoverlayrenderer.so:/opt/pisco/files/lib/linux/${LIB}/libpisco_lxshim.so:/usr/local/lib/native_safe.so")
+  em.set("LD_LIBRARY_PATH", "/compat/linux/usr/lib:/usr/local/steam-utils/lib32/fakeudev:/usr/local/lib")
+  em.set("LIBGL_DRIVERS_PATH", "/compat/linux/usr/lib/dri")
+  em.set("LSU_LINUX_LD_PRELOAD", "/opt/foo.so")
+  em.set("LSU_FBSD_PATH", "/bin")
+
+  launcher.sanitize_freebsd_windows_env_map(em)
+  t.assert_eq_str(em.get("LD_PRELOAD") ?? "", "/usr/local/lib/native_safe.so", "only FreeBSD native preload preserved")
+  t.assert_eq_str(em.get("LD_LIBRARY_PATH") ?? "", "/usr/local/lib", "Linux paths stripped from LD_LIBRARY_PATH")
+  t.assert(!em.has("LIBGL_DRIVERS_PATH"), "Linux LIBGL_DRIVERS_PATH cleared")
+  t.assert(!em.has("LSU_LINUX_LD_PRELOAD"), "LSU_LINUX_LD_PRELOAD cleared")
+  t.assert(!em.has("LSU_FBSD_PATH"), "LSU_FBSD_PATH cleared")
+
+  em2 = StrMap.new()
+  em2.set("LD_PRELOAD", "/home/user/ubuntu12_64/gameoverlayrenderer.so /opt/compat/lxshim/lib64/libpisco_lxshim.so")
+  launcher.sanitize_freebsd_windows_env_map(em2)
+  t.assert(!em2.has("LD_PRELOAD"), "empty LD_PRELOAD removed cleanly when only Linux entries existed")
 end

@@ -1,0 +1,2178 @@
+# SPDX-License-Identifier: BSD-3-Clause
+# Copyright (c) 2026 buntatoes
+#
+# Pisco device enumeration library (libpdev) for FreeBSD Linuxulator games and
+# runtimes. Enumerates /dev/input/event* (evdev ioctls) and /dev/dri/* DRM
+# nodes and exposes the standard C device enumeration ABI cleanly.
+# Linux hardware discovery expects an entire philosophical bureaucracy under /sys
+# just to ask whether a keyboard has buttons.
+
+const o_rdonly: I32 = 0
+const o_nonblock: I32 = 0x800
+const f_setfd: I32 = 2
+const fd_cloexec: I32 = 1
+const f_setfl: I32 = 4
+
+const ev_key: U16 = 0x01
+const ev_rel: U16 = 0x02
+const ev_abs: U16 = 0x03
+
+const key_1: Usize = 2
+const key_q: Usize = 16
+const btn_left: Usize = 0x110
+const btn_joystick: Usize = 0x120
+const btn_gamepad: Usize = 0x130
+const btn_tool_finger: Usize = 0x145
+const rel_x: Usize = 0x00
+const rel_y: Usize = 0x01
+const abs_x: Usize = 0x00
+const abs_y: Usize = 0x01
+
+const eviocgid: Usize = 0x80084502
+const eviocgname_256: Usize = 0x81004506
+const eviocgbit_ev_8: Usize = 0x80084520
+const eviocgbit_key_96: Usize = 0x80604521
+const eviocgbit_rel_8: Usize = 0x80084522
+const eviocgbit_abs_8: Usize = 0x80084523
+
+const dirent64_name_off: Usize = 19
+const drm_major: U32 = 226
+const ord_acq_rel: I32 = 3
+
+@[cfg(arch = "x86_64")]
+const stat_ver_xstat64: I32 = 1
+@[cfg(arch = "x86")]
+const stat_ver_xstat64: I32 = 3
+
+@[cfg(arch = "x86_64")]
+const stat64_rdev_offset: Usize = 40
+@[cfg(arch = "x86")]
+const stat64_rdev_offset: Usize = 32
+
+extern "C" def c_calloc(nmemb: Usize, size: Usize) -> Ptr[Void]? = "calloc"
+extern "C" def c_malloc(size: Usize) -> Ptr[Void]? = "malloc"
+extern "C" def c_free(ptr: Ptr[Void]?) -> Void = "free"
+extern "C" def c_open(path: Ptr[U8], flags: I32, mode: U32) -> I32 = "open"
+extern "C" def c_close(fd: I32) -> I32 = "close"
+extern "C" def c_read(fd: I32, buf: Ptr[U8], count: Usize) -> Isize = "read"
+extern "C" def c_ioctl(fd: I32, req: Usize, arg: Ptr[Void]?) -> I32 = "ioctl"
+extern "C" def c_opendir(path: Ptr[U8]) -> Ptr[Void]? = "opendir"
+extern "C" def c_readdir64(dirp: Ptr[Void]) -> Ptr[U8]? = "readdir64"
+extern "C" def c_closedir(dirp: Ptr[Void]) -> I32 = "closedir"
+extern "C" def c_xstat64(ver: I32, path: Ptr[U8], st: Ptr[U8]) -> I32 = "__xstat64"
+extern "C" def c_pipe(fds: Ptr[I32]) -> I32 = "pipe"
+extern "C" def c_fcntl(fd: I32, cmd: I32, arg: I32) -> I32 = "fcntl"
+
+@[repr(C)]
+struct EvdevId
+  bustype: U16
+  vendor: U16
+  product: U16
+  version: U16
+end
+
+@[repr(C)]
+struct PdevListEntry
+  name: Ptr[U8]?
+  value: Ptr[U8]?
+  next_entry: Ptr[PdevListEntry]?
+end
+
+@[repr(C)]
+struct PdevCtx
+  refcount: I32
+  log_priority: I32
+  userdata: Ptr[Void]?
+end
+
+@[repr(C)]
+struct PdevDevice
+  refcount: I32
+  is_init: I32
+  devnum: U64
+  seqnum: U64
+  udev: Ptr[PdevCtx]?
+  parent: Ptr[PdevDevice]?
+  syspath: Ptr[U8]?
+  devpath: Ptr[U8]?
+  devnode: Ptr[U8]?
+  sysname: Ptr[U8]?
+  sysnum: Ptr[U8]?
+  subsystem: Ptr[U8]?
+  devtype: Ptr[U8]?
+  driver: Ptr[U8]?
+  action: Ptr[U8]?
+  props: Ptr[PdevListEntry]?
+  sysattrs: Ptr[PdevListEntry]?
+  devlinks: Ptr[PdevListEntry]?
+  tags: Ptr[PdevListEntry]?
+end
+
+@[repr(C)]
+struct PdevEnumerate
+  refcount: I32
+  udev: Ptr[PdevCtx]?
+  match_subsystems: Ptr[PdevListEntry]?
+  nomatch_subsystems: Ptr[PdevListEntry]?
+  match_props: Ptr[PdevListEntry]?
+  match_sysattrs: Ptr[PdevListEntry]?
+  nomatch_sysattrs: Ptr[PdevListEntry]?
+  match_sysnames: Ptr[PdevListEntry]?
+  entries: Ptr[PdevListEntry]?
+end
+
+@[repr(C)]
+struct PdevMonitor
+  refcount: I32
+  udev: Ptr[PdevCtx]?
+  fd: I32
+  write_fd: I32
+end
+
+@[repr(C)]
+struct PdevQueue
+  refcount: I32
+  udev: Ptr[PdevCtx]?
+end
+
+@[repr(C)]
+struct PdevHwdb
+  refcount: I32
+end
+
+@[nogc]
+def ref_inc(rc: Ptr[I32]) -> Void
+  _ = rc.atomic_add(1, ord_acq_rel)
+end
+
+@[nogc]
+def ref_dec_zero(rc: Ptr[I32]) -> Bool
+  rc.atomic_sub(1, ord_acq_rel) <= 1
+end
+
+@[nogc]
+def ptr_add(p: Ptr[U8], off: Usize) -> Ptr[U8]
+  bitcast[Ptr[U8]](bitcast[Usize](p) + off)
+end
+
+@[nogc]
+def cstr_len(s: Ptr[U8]) -> Usize
+  i: Usize = 0
+  while s[i] != 0
+    i += 1
+  end
+  i
+end
+
+@[nogc]
+def cstr_eq(a: Ptr[U8]?, b: Ptr[U8]?) -> Bool
+  if a == nil or b == nil
+    return a == nil and b == nil
+  end
+  pa: Ptr[U8] = a
+  pb: Ptr[U8] = b
+  i: Usize = 0
+  while pa[i] != 0 and pa[i] == pb[i]
+    i += 1
+  end
+  pa[i] == pb[i]
+end
+
+@[nogc]
+def cstr_starts_with(s: Ptr[U8]?, prefix: Ptr[U8]) -> Bool
+  if s == nil
+    return false
+  end
+  ps: Ptr[U8] = s
+  i: Usize = 0
+  while prefix[i] != 0
+    if ps[i] != prefix[i]
+      return false
+    end
+    i += 1
+  end
+  true
+end
+
+@[nogc]
+def cstr_dup(s: Ptr[U8]?) -> Ptr[U8]?
+  if s == nil
+    return nil
+  end
+  ps: Ptr[U8] = s
+  n = cstr_len(ps)
+  raw_opt = c_malloc(n + 1)
+  if raw_opt == nil
+    return nil
+  end
+  out = bitcast[Ptr[U8]](raw_opt)
+  i: Usize = 0
+  while i < n
+    out[i] = ps[i]
+    i += 1
+  end
+  out[n] = 0
+  out
+end
+
+@[nogc]
+def cstr_copy(dst: Ptr[U8], cap: Usize, src: Ptr[U8]) -> Usize
+  if cap == 0
+    return 0
+  end
+  i: Usize = 0
+  while i + 1 < cap and src[i] != 0
+    dst[i] = src[i]
+    i += 1
+  end
+  dst[i] = 0
+  i
+end
+
+@[nogc]
+def append_cstr(dst: Ptr[U8], cap: Usize, pos: Usize, src: Ptr[U8]) -> Usize
+  if pos >= cap
+    return pos
+  end
+  pos + cstr_copy(ptr_add(dst, pos), cap - pos, src)
+end
+
+@[nogc]
+def parse_dec_u64(s: Ptr[U8], out_val: Ptr[U64]) -> Bool
+  v: U64 = 0
+  i: Usize = 0
+  while s[i] >= '0' and s[i] <= '9'
+    v = (v * 10) + (s[i] - '0').to_u64
+    i += 1
+  end
+  if i == 0 or s[i] != 0
+    return false
+  end
+  out_val.* = v
+  true
+end
+
+@[nogc]
+def format_dec_u64(dst: Ptr[U8], cap: Usize, val: U64) -> Usize
+  if cap == 0
+    return 0
+  end
+  if val == 0
+    if cap > 1
+      dst[0] = '0'
+      dst[1] = 0
+      return 1
+    end
+    dst[0] = 0
+    return 0
+  end
+  tmp = StaticArray[U8, 24].zero()
+  n = val
+  tlen: Usize = 0
+  while n > 0 and tlen < 24
+    tmp[tlen] = ((n % 10) + 48).to_u8
+    n /= 10
+    tlen += 1
+  end
+  i: Usize = 0
+  while i < tlen and i + 1 < cap
+    dst[i] = tmp[tlen - 1 - i]
+    i += 1
+  end
+  dst[i] = 0
+  i
+end
+
+@[nogc]
+def format_hex4(dst: Ptr[U8], cap: Usize, val: U16) -> Usize
+  if cap < 5
+    return 0
+  end
+  digits: Ptr[U8] = "0123456789abcdef"
+  v = val.to_u32
+  dst[0] = digits[((v >> 12) & 0xF).to_usize]
+  dst[1] = digits[((v >> 8) & 0xF).to_usize]
+  dst[2] = digits[((v >> 4) & 0xF).to_usize]
+  dst[3] = digits[(v & 0xF).to_usize]
+  dst[4] = 0
+  4
+end
+
+@[nogc]
+def read_u64_unaligned(buf: Ptr[U8], off: Usize) -> U64
+  v: U64 = 0
+  i: Usize = 0
+  while i < 8
+    v = v | (buf[off + i].to_u64 << (i * 8).to_u64)
+    i += 1
+  end
+  v
+end
+
+@[nogc]
+def gnu_makedev(maj: U32, min: U32) -> U64
+  m64 = maj.to_u64
+  n64 = min.to_u64
+  (n64 & 0xFF) | ((m64 & 0xFFF) << 8) | ((n64 & 0xFFFFFF00) << 12) | ((m64 & 0xFFFFF000) << 32)
+end
+
+@[nogc]
+def gnu_major(dev: U64) -> U32
+  (((dev >> 8) & 0xFFF) | ((dev >> 32) & 0xFFFFF000)).to_u32
+end
+
+@[nogc]
+def gnu_minor(dev: U64) -> U32
+  ((dev & 0xFF) | ((dev >> 12) & 0xFFFFFF00)).to_u32
+end
+
+@[nogc]
+def stat_devnum(path: Ptr[U8]) -> U64
+  st = StaticArray[U8, 256].zero()
+  if c_xstat64(stat_ver_xstat64, path, &st[0]) != 0
+    return 0
+  end
+  read_u64_unaligned(&st[0], stat64_rdev_offset)
+end
+
+@[nogc]
+def read_trimmed_file(path: Ptr[U8], out: Ptr[U8], cap: Usize) -> Bool
+  if cap < 2
+    return false
+  end
+  fd = c_open(path, o_rdonly, 0)
+  if fd < 0
+    return false
+  end
+  n = c_read(fd, out, cap - 1)
+  _ = c_close(fd)
+  if n <= 0
+    out[0] = 0
+    return false
+  end
+  len = n.to_usize
+  while len > 0 and (out[len - 1] == '\n' or out[len - 1] == '\r' or out[len - 1] == ' ' or out[len - 1] == '\t')
+    len -= 1
+  end
+  out[len] = 0
+  len > 0
+end
+
+@[nogc]
+def list_free_all(head: Ptr[PdevListEntry]?) -> Void
+  cur = head
+  while cur != nil
+    ent: Ptr[PdevListEntry] = cur
+    nxt = ent.next_entry
+    if ent.name != nil
+      c_free(bitcast[Ptr[Void]?](ent.name))
+    end
+    if ent.value != nil
+      c_free(bitcast[Ptr[Void]?](ent.value))
+    end
+    c_free(bitcast[Ptr[Void]?](ent))
+    cur = nxt
+  end
+end
+
+@[nogc]
+def list_push(head_slot: Ptr[Ptr[PdevListEntry]?], name: Ptr[U8]?, value: Ptr[U8]?) -> Void
+  if name == nil
+    return
+  end
+  raw_opt = c_calloc(1, sizeof[PdevListEntry]())
+  if raw_opt == nil
+    return
+  end
+  ent = bitcast[Ptr[PdevListEntry]](raw_opt)
+  ent.name = cstr_dup(name)
+  ent.value = cstr_dup(value)
+  ent.next_entry = nil
+
+  if head_slot.* == nil
+    head_slot.* = ent
+    return
+  end
+  cur_opt = head_slot.*
+  while cur_opt != nil
+    cur: Ptr[PdevListEntry] = cur_opt
+    if cur.next_entry == nil
+      cur.next_entry = ent
+      return
+    end
+    cur_opt = cur.next_entry
+  end
+end
+
+@[nogc]
+def list_set(head_slot: Ptr[Ptr[PdevListEntry]?], name: Ptr[U8]?, value: Ptr[U8]?) -> Void
+  if name == nil
+    return
+  end
+  cur_opt = head_slot.*
+  while cur_opt != nil
+    cur: Ptr[PdevListEntry] = cur_opt
+    if cstr_eq(cur.name, name)
+      if cur.value != nil
+        c_free(bitcast[Ptr[Void]?](cur.value))
+      end
+      cur.value = cstr_dup(value)
+      return
+    end
+    cur_opt = cur.next_entry
+  end
+  list_push(head_slot, name, value)
+end
+
+@[nogc]
+def list_find_value(head: Ptr[PdevListEntry]?, name: Ptr[U8]?) -> Ptr[U8]?
+  if name == nil
+    return nil
+  end
+  cur_opt = head
+  while cur_opt != nil
+    cur: Ptr[PdevListEntry] = cur_opt
+    if cstr_eq(cur.name, name)
+      return cur.value
+    end
+    cur_opt = cur.next_entry
+  end
+  nil
+end
+
+@[nogc]
+def test_bit(bits: Ptr[U8], bit: Usize) -> Bool
+  mask = (1.to_u32 << (bit & 7).to_u32).to_u8
+  (bits[bit >> 3] & mask) != 0
+end
+
+@[nogc]
+def format_cap_words(bytes: Ptr[U8], nbytes: Usize, out: Ptr[U8], cap: Usize) -> Void
+  if cap < 2
+    return
+  end
+  word_bytes = sizeof[Usize]()
+  nwords = nbytes / word_bytes
+  if nwords == 0
+    out[0] = '0'
+    out[1] = 0
+    return
+  end
+  digits: Ptr[U8] = "0123456789abcdef"
+  highest: Isize = nwords.to_isize - 1
+  while highest > 0
+    wi = highest.to_usize
+    base = wi * word_bytes
+    nz = false
+    bi: Usize = 0
+    while bi < word_bytes
+      if bytes[base + bi] != 0
+        nz = true
+        break
+      end
+      bi += 1
+    end
+    if nz
+      break
+    end
+    highest -= 1
+  end
+
+  pos: Usize = 0
+  wi_i = highest
+  while wi_i >= 0
+    wi = wi_i.to_usize
+    if wi_i < highest and pos + 1 < cap
+      out[pos] = ' '
+      pos += 1
+    end
+    base = wi * word_bytes
+    started = false
+    bi_i: Isize = word_bytes.to_isize - 1
+    while bi_i >= 0
+      b = bytes[base + bi_i.to_usize]
+      hi_nib = ((b >> 4) & 0xF).to_usize
+      lo_nib = (b & 0xF).to_usize
+      if started or hi_nib != 0
+        started = true
+        if pos + 1 < cap
+          out[pos] = digits[hi_nib]
+          pos += 1
+        end
+      end
+      if started or lo_nib != 0 or bi_i == 0
+        started = true
+        if pos + 1 < cap
+          out[pos] = digits[lo_nib]
+          pos += 1
+        end
+      end
+      bi_i -= 1
+    end
+    wi_i -= 1
+  end
+  out[pos] = 0
+end
+
+@[nogc]
+def alloc_device(u: Ptr[PdevCtx]?) -> Ptr[PdevDevice]?
+  raw_opt = c_calloc(1, sizeof[PdevDevice]())
+  if raw_opt == nil
+    return nil
+  end
+  dev = bitcast[Ptr[PdevDevice]](raw_opt)
+  dev.refcount = 1
+  dev.is_init = 1
+  dev.udev = pdev_ref_internal(u)
+  dev
+end
+
+@[nogc]
+def pdev_ref_internal(u: Ptr[PdevCtx]?) -> Ptr[PdevCtx]?
+  if u != nil
+    ctx: Ptr[PdevCtx] = u
+    ref_inc(&ctx.refcount)
+  end
+  u
+end
+
+@[nogc]
+def split_sysname_num(sysname: Ptr[U8], out_num: Ptr[U8], cap: Usize) -> Void
+  n = cstr_len(sysname)
+  i = n
+  while i > 0 and sysname[i - 1] >= '0' and sysname[i - 1] <= '9'
+    i -= 1
+  end
+  if i == n
+    out_num[0] = 0
+    return
+  end
+  _ = cstr_copy(out_num, cap, ptr_add(sysname, i))
+end
+
+# Query evdev bits with EVIOCGBIT because Linux userland treats every /dev/input
+# node as potentially identifying as an enterprise tape drive until proven otherwise.
+@[nogc]
+def build_input_event_device(u: Ptr[PdevCtx]?, event_name: Ptr[U8], num_str: Ptr[U8]) -> Ptr[PdevDevice]?
+  devnode = StaticArray[U8, 128].zero()
+  pos = cstr_copy(&devnode[0], 128, "/dev/input/")
+  _ = append_cstr(&devnode[0], 128, pos, event_name)
+
+  parent = alloc_device(u)
+  child = alloc_device(u)
+  if parent == nil or child == nil
+    if parent != nil
+      _ = udev_device_unref(parent)
+    end
+    if child != nil
+      _ = udev_device_unref(child)
+    end
+    return nil
+  end
+
+  p_dev: Ptr[PdevDevice] = parent
+  c_dev: Ptr[PdevDevice] = child
+
+  p_sysname = StaticArray[U8, 64].zero()
+  pp = cstr_copy(&p_sysname[0], 64, "input")
+  _ = append_cstr(&p_sysname[0], 64, pp, num_str)
+
+  p_devpath = StaticArray[U8, 160].zero()
+  pdp = cstr_copy(&p_devpath[0], 160, "/devices/virtual/input/")
+  _ = append_cstr(&p_devpath[0], 160, pdp, &p_sysname[0])
+
+  p_syspath = StaticArray[U8, 192].zero()
+  psp = cstr_copy(&p_syspath[0], 192, "/sys")
+  _ = append_cstr(&p_syspath[0], 192, psp, &p_devpath[0])
+
+  p_dev.syspath = cstr_dup(&p_syspath[0])
+  p_dev.devpath = cstr_dup(&p_devpath[0])
+  p_dev.sysname = cstr_dup(&p_sysname[0])
+  p_dev.sysnum = cstr_dup(num_str)
+  p_dev.subsystem = cstr_dup("input")
+  list_set(&p_dev.props, "SUBSYSTEM", "input")
+  list_set(&p_dev.props, "ID_INPUT", "1")
+
+  c_devpath = StaticArray[U8, 192].zero()
+  cdp = cstr_copy(&c_devpath[0], 192, &p_devpath[0])
+  cdp = append_cstr(&c_devpath[0], 192, cdp, "/")
+  _ = append_cstr(&c_devpath[0], 192, cdp, event_name)
+
+  c_syspath = StaticArray[U8, 224].zero()
+  csp = cstr_copy(&c_syspath[0], 224, "/sys")
+  _ = append_cstr(&c_syspath[0], 224, csp, &c_devpath[0])
+
+  c_dev.parent = p_dev
+  c_dev.syspath = cstr_dup(&c_syspath[0])
+  c_dev.devpath = cstr_dup(&c_devpath[0])
+  c_dev.devnode = cstr_dup(&devnode[0])
+  c_dev.sysname = cstr_dup(event_name)
+  c_dev.sysnum = cstr_dup(num_str)
+  c_dev.subsystem = cstr_dup("input")
+  c_dev.devnum = stat_devnum(&devnode[0])
+
+  list_set(&c_dev.props, "DEVNAME", &devnode[0])
+  list_set(&c_dev.props, "DEVPATH", &c_devpath[0])
+  list_set(&c_dev.props, "SUBSYSTEM", "input")
+  list_set(&c_dev.props, "ID_INPUT", "1")
+
+  fd = c_open(&devnode[0], o_rdonly | o_nonblock, 0)
+  if fd >= 0
+    name_buf = StaticArray[U8, 256].zero()
+    if c_ioctl(fd, eviocgname_256, bitcast[Ptr[Void]?](&name_buf[0])) >= 0 and name_buf[0] != 0
+      list_set(&p_dev.props, "NAME", &name_buf[0])
+      list_set(&p_dev.sysattrs, "name", &name_buf[0])
+      list_set(&c_dev.props, "NAME", &name_buf[0])
+    end
+
+    id = EvdevId.new(0, 0, 0, 0)
+    if c_ioctl(fd, eviocgid, bitcast[Ptr[Void]?](&id)) >= 0
+      hex4 = StaticArray[U8, 8].zero()
+      _ = format_hex4(&hex4[0], 8, id.vendor)
+      list_set(&c_dev.props, "ID_VENDOR_ID", &hex4[0])
+      list_set(&p_dev.sysattrs, "id/vendor", &hex4[0])
+      _ = format_hex4(&hex4[0], 8, id.product)
+      list_set(&c_dev.props, "ID_MODEL_ID", &hex4[0])
+      list_set(&p_dev.sysattrs, "id/product", &hex4[0])
+      _ = format_hex4(&hex4[0], 8, id.version)
+      list_set(&c_dev.props, "ID_REVISION", &hex4[0])
+      list_set(&p_dev.sysattrs, "id/version", &hex4[0])
+      _ = format_hex4(&hex4[0], 8, id.bustype)
+      list_set(&p_dev.sysattrs, "id/bustype", &hex4[0])
+      if id.bustype == 3
+        list_set(&c_dev.props, "ID_BUS", "usb")
+      elsif id.bustype == 5
+        list_set(&c_dev.props, "ID_BUS", "bluetooth")
+      end
+    end
+
+    evbits = StaticArray[U8, 8].zero()
+    keybits = StaticArray[U8, 96].zero()
+    relbits = StaticArray[U8, 8].zero()
+    absbits = StaticArray[U8, 8].zero()
+    has_ev = c_ioctl(fd, eviocgbit_ev_8, bitcast[Ptr[Void]?](&evbits[0])) >= 0
+    has_key = c_ioctl(fd, eviocgbit_key_96, bitcast[Ptr[Void]?](&keybits[0])) >= 0
+    has_rel = c_ioctl(fd, eviocgbit_rel_8, bitcast[Ptr[Void]?](&relbits[0])) >= 0
+    has_abs = c_ioctl(fd, eviocgbit_abs_8, bitcast[Ptr[Void]?](&absbits[0])) >= 0
+
+    cap_buf = StaticArray[U8, 256].zero()
+    if has_ev
+      format_cap_words(&evbits[0], 8, &cap_buf[0], 256)
+      list_set(&p_dev.sysattrs, "capabilities/ev", &cap_buf[0])
+    end
+    if has_key
+      format_cap_words(&keybits[0], 96, &cap_buf[0], 256)
+      list_set(&p_dev.sysattrs, "capabilities/key", &cap_buf[0])
+    end
+    if has_rel
+      format_cap_words(&relbits[0], 8, &cap_buf[0], 256)
+      list_set(&p_dev.sysattrs, "capabilities/rel", &cap_buf[0])
+    end
+    if has_abs
+      format_cap_words(&absbits[0], 8, &cap_buf[0], 256)
+      list_set(&p_dev.sysattrs, "capabilities/abs", &cap_buf[0])
+    end
+
+    ev_has_key = has_ev and test_bit(&evbits[0], ev_key.to_usize)
+    ev_has_rel = has_ev and test_bit(&evbits[0], ev_rel.to_usize)
+    ev_has_abs = has_ev and test_bit(&evbits[0], ev_abs.to_usize)
+
+    is_kbd = ev_has_key and has_key and (test_bit(&keybits[0], key_1) or test_bit(&keybits[0], key_q))
+    is_mouse = ev_has_rel and has_rel and has_key and test_bit(&relbits[0], rel_x) and test_bit(&relbits[0], rel_y) and test_bit(&keybits[0], btn_left)
+    is_touchpad = ev_has_abs and has_key and test_bit(&keybits[0], btn_tool_finger)
+    is_joystick = ev_has_key and has_key and (test_bit(&keybits[0], btn_joystick) or test_bit(&keybits[0], btn_gamepad) or (ev_has_abs and has_abs and test_bit(&absbits[0], abs_x) and test_bit(&absbits[0], abs_y) and !is_mouse and !is_touchpad and !is_kbd))
+
+    if is_kbd
+      list_set(&c_dev.props, "ID_INPUT_KEYBOARD", "1")
+      list_set(&p_dev.props, "ID_INPUT_KEYBOARD", "1")
+    end
+    if is_mouse
+      list_set(&c_dev.props, "ID_INPUT_MOUSE", "1")
+      list_set(&p_dev.props, "ID_INPUT_MOUSE", "1")
+    end
+    if is_touchpad
+      list_set(&c_dev.props, "ID_INPUT_TOUCHPAD", "1")
+      list_set(&p_dev.props, "ID_INPUT_TOUCHPAD", "1")
+    end
+    if is_joystick
+      list_set(&c_dev.props, "ID_INPUT_JOYSTICK", "1")
+      list_set(&p_dev.props, "ID_INPUT_JOYSTICK", "1")
+    end
+    _ = c_close(fd)
+  end
+
+  c_dev
+end
+
+# Every Linux GPU stack insists PCI device 0000:00:00.0 is an ancestral totem
+# without which two hex digits of vendor ID cannot possibly be comprehended.
+@[nogc]
+def build_drm_device(u: Ptr[PdevCtx]?, node_name: Ptr[U8], minor_num: U64) -> Ptr[PdevDevice]?
+  devnode = StaticArray[U8, 128].zero()
+  dp = cstr_copy(&devnode[0], 128, "/dev/dri/")
+  _ = append_cstr(&devnode[0], 128, dp, node_name)
+
+  card_minor = minor_num
+  if card_minor >= 128 and card_minor < 256
+    card_minor -= 128
+  end
+
+  pci_dev = alloc_device(u)
+  drm_dev = alloc_device(u)
+  if pci_dev == nil or drm_dev == nil
+    if pci_dev != nil
+      _ = udev_device_unref(pci_dev)
+    end
+    if drm_dev != nil
+      _ = udev_device_unref(drm_dev)
+    end
+    return nil
+  end
+
+  p_dev: Ptr[PdevDevice] = pci_dev
+  d_dev: Ptr[PdevDevice] = drm_dev
+
+  card_str = StaticArray[U8, 24].zero()
+  _ = format_dec_u64(&card_str[0], 24, card_minor)
+
+  sys_pci_base = StaticArray[U8, 160].zero()
+  sp = cstr_copy(&sys_pci_base[0], 160, "/sys/dev/char/226:")
+  sp = append_cstr(&sys_pci_base[0], 160, sp, &card_str[0])
+  _ = append_cstr(&sys_pci_base[0], 160, sp, "/device")
+
+  p_dev.syspath = cstr_dup(&sys_pci_base[0])
+  p_dev.devpath = cstr_dup("/devices/pci0000:00/0000:00:00.0")
+  p_dev.sysname = cstr_dup("0000:00:00.0")
+  p_dev.subsystem = cstr_dup("pci")
+  list_set(&p_dev.props, "SUBSYSTEM", "pci")
+
+  fbuf = StaticArray[U8, 256].zero()
+  fpath = StaticArray[U8, 256].zero()
+
+  fp = cstr_copy(&fpath[0], 256, &sys_pci_base[0])
+  _ = append_cstr(&fpath[0], 256, fp, "/vendor")
+  if read_trimmed_file(&fpath[0], &fbuf[0], 256)
+    list_set(&p_dev.sysattrs, "vendor", &fbuf[0])
+  end
+
+  fp = cstr_copy(&fpath[0], 256, &sys_pci_base[0])
+  _ = append_cstr(&fpath[0], 256, fp, "/device")
+  if read_trimmed_file(&fpath[0], &fbuf[0], 256)
+    list_set(&p_dev.sysattrs, "device", &fbuf[0])
+  end
+
+  fp = cstr_copy(&fpath[0], 256, &sys_pci_base[0])
+  _ = append_cstr(&fpath[0], 256, fp, "/subsystem_vendor")
+  if read_trimmed_file(&fpath[0], &fbuf[0], 256)
+    list_set(&p_dev.sysattrs, "subsystem_vendor", &fbuf[0])
+  end
+
+  fp = cstr_copy(&fpath[0], 256, &sys_pci_base[0])
+  _ = append_cstr(&fpath[0], 256, fp, "/subsystem_device")
+  if read_trimmed_file(&fpath[0], &fbuf[0], 256)
+    list_set(&p_dev.sysattrs, "subsystem_device", &fbuf[0])
+  end
+
+  syspath = StaticArray[U8, 160].zero()
+  d_sp = cstr_copy(&syspath[0], 160, "/sys/class/drm/")
+  _ = append_cstr(&syspath[0], 160, d_sp, node_name)
+
+  devpath = StaticArray[U8, 160].zero()
+  d_dp = cstr_copy(&devpath[0], 160, "/class/drm/")
+  _ = append_cstr(&devpath[0], 160, d_dp, node_name)
+
+  num_buf = StaticArray[U8, 24].zero()
+  split_sysname_num(node_name, &num_buf[0], 24)
+
+  d_dev.parent = p_dev
+  d_dev.syspath = cstr_dup(&syspath[0])
+  d_dev.devpath = cstr_dup(&devpath[0])
+  d_dev.devnode = cstr_dup(&devnode[0])
+  d_dev.sysname = cstr_dup(node_name)
+  d_dev.sysnum = cstr_dup(&num_buf[0])
+  d_dev.subsystem = cstr_dup("drm")
+  d_dev.devtype = cstr_dup("drm_minor")
+  rdev = stat_devnum(&devnode[0])
+  if rdev == 0
+    rdev = gnu_makedev(drm_major, minor_num.to_u32)
+  end
+  d_dev.devnum = rdev
+
+  list_set(&d_dev.props, "DEVNAME", &devnode[0])
+  list_set(&d_dev.props, "SUBSYSTEM", "drm")
+  list_set(&d_dev.props, "DEVTYPE", "drm_minor")
+
+  d_dev
+end
+
+@[nogc]
+def enum_matches_device(en: Ptr[PdevEnumerate], dev: Ptr[PdevDevice]) -> Bool
+  if en.match_subsystems != nil
+    matched = false
+    cur_opt = en.match_subsystems
+    while cur_opt != nil
+      cur: Ptr[PdevListEntry] = cur_opt
+      if cstr_eq(cur.name, dev.subsystem)
+        matched = true
+        break
+      end
+      cur_opt = cur.next_entry
+    end
+    if !matched
+      return false
+    end
+  end
+
+  if en.nomatch_subsystems != nil
+    cur_opt = en.nomatch_subsystems
+    while cur_opt != nil
+      cur: Ptr[PdevListEntry] = cur_opt
+      if cstr_eq(cur.name, dev.subsystem)
+        return false
+      end
+      cur_opt = cur.next_entry
+    end
+  end
+
+  if en.match_sysnames != nil
+    matched = false
+    cur_opt = en.match_sysnames
+    while cur_opt != nil
+      cur: Ptr[PdevListEntry] = cur_opt
+      if cstr_eq(cur.name, dev.sysname)
+        matched = true
+        break
+      end
+      cur_opt = cur.next_entry
+    end
+    if !matched
+      return false
+    end
+  end
+
+  if en.match_props != nil
+    cur_opt = en.match_props
+    while cur_opt != nil
+      cur: Ptr[PdevListEntry] = cur_opt
+      val = list_find_value(dev.props, cur.name)
+      if val == nil
+        return false
+      end
+      if cur.value != nil and !cstr_eq(val, cur.value)
+        return false
+      end
+      cur_opt = cur.next_entry
+    end
+  end
+
+  if en.match_sysattrs != nil
+    cur_opt = en.match_sysattrs
+    while cur_opt != nil
+      cur: Ptr[PdevListEntry] = cur_opt
+      val = list_find_value(dev.sysattrs, cur.name)
+      p_opt: Ptr[PdevDevice]? = dev.parent
+      if val == nil and p_opt != nil
+        p: Ptr[PdevDevice] = p_opt
+        val = list_find_value(p.sysattrs, cur.name)
+      end
+      if val == nil
+        return false
+      end
+      if cur.value != nil and !cstr_eq(val, cur.value)
+        return false
+      end
+      cur_opt = cur.next_entry
+    end
+  end
+
+  true
+end
+
+@[nogc]
+def enum_wants_subsystem(en: Ptr[PdevEnumerate], subsys: Ptr[U8]) -> Bool
+  if en.match_subsystems != nil
+    matched = false
+    cur_opt = en.match_subsystems
+    while cur_opt != nil
+      cur: Ptr[PdevListEntry] = cur_opt
+      if cstr_eq(cur.name, subsys)
+        matched = true
+        break
+      end
+      cur_opt = cur.next_entry
+    end
+    if !matched
+      return false
+    end
+  end
+  if en.nomatch_subsystems != nil
+    cur_opt = en.nomatch_subsystems
+    while cur_opt != nil
+      cur: Ptr[PdevListEntry] = cur_opt
+      if cstr_eq(cur.name, subsys)
+        return false
+      end
+      cur_opt = cur.next_entry
+    end
+  end
+  true
+end
+
+# ---------------------------------------------------------------------------
+# Public C device enumeration ABI exports
+# ---------------------------------------------------------------------------
+
+@[nogc]
+@[visibility("default")]
+@[export("udev_new")]
+def udev_new() -> Ptr[PdevCtx]?
+  raw_opt = c_calloc(1, sizeof[PdevCtx]())
+  if raw_opt == nil
+    return nil
+  end
+  ctx = bitcast[Ptr[PdevCtx]](raw_opt)
+  ctx.refcount = 1
+  ctx
+end
+
+@[nogc]
+@[visibility("default")]
+@[export("udev_ref")]
+def udev_ref(udev: Ptr[PdevCtx]?) -> Ptr[PdevCtx]?
+  pdev_ref_internal(udev)
+end
+
+@[nogc]
+@[visibility("default")]
+@[export("udev_unref")]
+def udev_unref(udev: Ptr[PdevCtx]?) -> Ptr[PdevCtx]?
+  if udev == nil
+    return nil
+  end
+  ctx: Ptr[PdevCtx] = udev
+  if ref_dec_zero(&ctx.refcount)
+    c_free(bitcast[Ptr[Void]?](ctx))
+    return nil
+  end
+  ctx
+end
+
+@[nogc]
+@[visibility("default")]
+@[export("udev_set_log_fn")]
+def udev_set_log_fn(udev: Ptr[PdevCtx]?, log_fn: Ptr[Void]?) -> Void
+  _ = udev
+  _ = log_fn
+end
+
+@[nogc]
+@[visibility("default")]
+@[export("udev_get_log_priority")]
+def udev_get_log_priority(udev: Ptr[PdevCtx]?) -> I32
+  if udev == nil
+    return 0
+  end
+  ctx: Ptr[PdevCtx] = udev
+  ctx.log_priority
+end
+
+@[nogc]
+@[visibility("default")]
+@[export("udev_set_log_priority")]
+def udev_set_log_priority(udev: Ptr[PdevCtx]?, prio: I32) -> Void
+  if udev != nil
+    ctx: Ptr[PdevCtx] = udev
+    ctx.log_priority = prio
+  end
+end
+
+@[nogc]
+@[visibility("default")]
+@[export("udev_get_userdata")]
+def udev_get_userdata(udev: Ptr[PdevCtx]?) -> Ptr[Void]?
+  if udev == nil
+    return nil
+  end
+  ctx: Ptr[PdevCtx] = udev
+  ctx.userdata
+end
+
+@[nogc]
+@[visibility("default")]
+@[export("udev_set_userdata")]
+def udev_set_userdata(udev: Ptr[PdevCtx]?, userdata: Ptr[Void]?) -> Void
+  if udev != nil
+    ctx: Ptr[PdevCtx] = udev
+    ctx.userdata = userdata
+  end
+end
+
+@[nogc]
+@[visibility("default")]
+@[export("udev_util_encode_string")]
+def udev_util_encode_string(s: Ptr[U8]?, s_enc: Ptr[U8]?, len: Usize) -> I32
+  if s == nil or s_enc == nil or len == 0
+    return -1
+  end
+  ps: Ptr[U8] = s
+  pe: Ptr[U8] = s_enc
+  n = cstr_copy(pe, len, ps)
+  if n < cstr_len(ps)
+    return -1
+  end
+  0
+end
+
+@[nogc]
+@[visibility("default")]
+@[export("udev_list_entry_get_next")]
+def udev_list_entry_get_next(entry: Ptr[PdevListEntry]?) -> Ptr[PdevListEntry]?
+  if entry == nil
+    return nil
+  end
+  ent: Ptr[PdevListEntry] = entry
+  ent.next_entry
+end
+
+@[nogc]
+@[visibility("default")]
+@[export("udev_list_entry_get_by_name")]
+def udev_list_entry_get_by_name(entry: Ptr[PdevListEntry]?, name: Ptr[U8]?) -> Ptr[PdevListEntry]?
+  if entry == nil or name == nil
+    return nil
+  end
+  cur_opt: Ptr[PdevListEntry]? = entry
+  while cur_opt != nil
+    cur: Ptr[PdevListEntry] = cur_opt
+    if cstr_eq(cur.name, name)
+      return cur
+    end
+    cur_opt = cur.next_entry
+  end
+  nil
+end
+
+@[nogc]
+@[visibility("default")]
+@[export("udev_list_entry_get_name")]
+def udev_list_entry_get_name(entry: Ptr[PdevListEntry]?) -> Ptr[U8]?
+  if entry == nil
+    return nil
+  end
+  ent: Ptr[PdevListEntry] = entry
+  ent.name
+end
+
+@[nogc]
+@[visibility("default")]
+@[export("udev_list_entry_get_value")]
+def udev_list_entry_get_value(entry: Ptr[PdevListEntry]?) -> Ptr[U8]?
+  if entry == nil
+    return nil
+  end
+  ent: Ptr[PdevListEntry] = entry
+  ent.value
+end
+
+@[nogc]
+@[visibility("default")]
+@[export("udev_device_ref")]
+def udev_device_ref(dev: Ptr[PdevDevice]?) -> Ptr[PdevDevice]?
+  if dev != nil
+    d: Ptr[PdevDevice] = dev
+    ref_inc(&d.refcount)
+  end
+  dev
+end
+
+@[nogc]
+@[visibility("default")]
+@[export("udev_device_unref")]
+def udev_device_unref(dev: Ptr[PdevDevice]?) -> Ptr[PdevDevice]?
+  if dev == nil
+    return nil
+  end
+  d: Ptr[PdevDevice] = dev
+  if !ref_dec_zero(&d.refcount)
+    return d
+  end
+  if d.parent != nil
+    _ = udev_device_unref(d.parent)
+  end
+  _ = udev_unref(d.udev)
+  if d.syspath != nil
+    c_free(bitcast[Ptr[Void]?](d.syspath))
+  end
+  if d.devpath != nil
+    c_free(bitcast[Ptr[Void]?](d.devpath))
+  end
+  if d.devnode != nil
+    c_free(bitcast[Ptr[Void]?](d.devnode))
+  end
+  if d.sysname != nil
+    c_free(bitcast[Ptr[Void]?](d.sysname))
+  end
+  if d.sysnum != nil
+    c_free(bitcast[Ptr[Void]?](d.sysnum))
+  end
+  if d.subsystem != nil
+    c_free(bitcast[Ptr[Void]?](d.subsystem))
+  end
+  if d.devtype != nil
+    c_free(bitcast[Ptr[Void]?](d.devtype))
+  end
+  if d.driver != nil
+    c_free(bitcast[Ptr[Void]?](d.driver))
+  end
+  if d.action != nil
+    c_free(bitcast[Ptr[Void]?](d.action))
+  end
+  list_free_all(d.props)
+  list_free_all(d.sysattrs)
+  list_free_all(d.devlinks)
+  list_free_all(d.tags)
+  c_free(bitcast[Ptr[Void]?](d))
+  nil
+end
+
+@[nogc]
+@[visibility("default")]
+@[export("udev_device_get_udev")]
+def udev_device_get_udev(dev: Ptr[PdevDevice]?) -> Ptr[PdevCtx]?
+  if dev == nil
+    return nil
+  end
+  d: Ptr[PdevDevice] = dev
+  d.udev
+end
+
+@[nogc]
+@[visibility("default")]
+@[export("udev_device_new_from_syspath")]
+def udev_device_new_from_syspath(udev: Ptr[PdevCtx]?, syspath: Ptr[U8]?) -> Ptr[PdevDevice]?
+  if udev == nil or syspath == nil
+    return nil
+  end
+  sp: Ptr[U8] = syspath
+
+  # Handle /sys/devices/virtual/input/input<N>/event<N>
+  pfx_in: Ptr[U8] = "/sys/devices/virtual/input/input"
+  if cstr_starts_with(sp, pfx_in)
+    rest = ptr_add(sp, 32)
+    i: Usize = 0
+    while rest[i] != 0 and rest[i] != '/'
+      i += 1
+    end
+    if cstr_starts_with(ptr_add(rest, i), "/event")
+      ev_name = ptr_add(rest, i + 1)
+      num: U64 = 0
+      if parse_dec_u64(ptr_add(ev_name, 5), &num)
+        return build_input_event_device(udev, ev_name, ptr_add(ev_name, 5))
+      end
+    end
+  end
+
+  # Handle /sys/class/drm/card<N> and /sys/class/drm/renderD<N>
+  if cstr_starts_with(sp, "/sys/class/drm/card")
+    num: U64 = 0
+    if parse_dec_u64(ptr_add(sp, 19), &num)
+      return build_drm_device(udev, ptr_add(sp, 15), num)
+    end
+  end
+  if cstr_starts_with(sp, "/sys/class/drm/renderD")
+    num: U64 = 0
+    if parse_dec_u64(ptr_add(sp, 22), &num)
+      return build_drm_device(udev, ptr_add(sp, 15), num)
+    end
+  end
+
+  # Handle /sys/dev/char/226:<N>
+  if cstr_starts_with(sp, "/sys/dev/char/226:")
+    minor: U64 = 0
+    if parse_dec_u64(ptr_add(sp, 18), &minor)
+      node = StaticArray[U8, 32].zero()
+      if minor >= 128 and minor < 256
+        p = cstr_copy(&node[0], 32, "renderD")
+        _ = format_dec_u64(ptr_add(&node[0], p), 32 - p, minor)
+      else
+        p = cstr_copy(&node[0], 32, "card")
+        _ = format_dec_u64(ptr_add(&node[0], p), 32 - p, minor)
+      end
+      return build_drm_device(udev, &node[0], minor)
+    end
+  end
+
+  nil
+end
+
+@[nogc]
+@[visibility("default")]
+@[export("udev_device_new_from_devnum")]
+def udev_device_new_from_devnum(udev: Ptr[PdevCtx]?, dtype: I32, devnum: U64) -> Ptr[PdevDevice]?
+  if udev == nil or dtype != 'c'.to_i32
+    return nil
+  end
+  maj = gnu_major(devnum)
+  min = gnu_minor(devnum)
+  if maj == drm_major
+    node = StaticArray[U8, 32].zero()
+    if min >= 128 and min < 256
+      p = cstr_copy(&node[0], 32, "renderD")
+      _ = format_dec_u64(ptr_add(&node[0], p), 32 - p, min.to_u64)
+    else
+      p = cstr_copy(&node[0], 32, "card")
+      _ = format_dec_u64(ptr_add(&node[0], p), 32 - p, min.to_u64)
+    end
+    return build_drm_device(udev, &node[0], min.to_u64)
+  end
+
+  # Match against /dev/input/event* by st_rdev.
+  dirp_opt = c_opendir("/dev/input")
+  if dirp_opt != nil
+    dirp: Ptr[Void] = dirp_opt
+    while true
+      ent_opt = c_readdir64(dirp)
+      if ent_opt == nil
+        break
+      end
+      name = ptr_add(ent_opt, dirent64_name_off)
+      if cstr_starts_with(name, "event")
+        num: U64 = 0
+        if parse_dec_u64(ptr_add(name, 5), &num)
+          devnode = StaticArray[U8, 128].zero()
+          p = cstr_copy(&devnode[0], 128, "/dev/input/")
+          _ = append_cstr(&devnode[0], 128, p, name)
+          if stat_devnum(&devnode[0]) == devnum
+            _ = c_closedir(dirp)
+            return build_input_event_device(udev, name, ptr_add(name, 5))
+          end
+        end
+      end
+    end
+    _ = c_closedir(dirp)
+  end
+  nil
+end
+
+@[nogc]
+@[visibility("default")]
+@[export("udev_device_new_from_subsystem_sysname")]
+def udev_device_new_from_subsystem_sysname(udev: Ptr[PdevCtx]?, subsystem: Ptr[U8]?, sysname: Ptr[U8]?) -> Ptr[PdevDevice]?
+  if udev == nil or subsystem == nil or sysname == nil
+    return nil
+  end
+  if cstr_eq(subsystem, "input") and cstr_starts_with(sysname, "event")
+    sn: Ptr[U8] = sysname
+    num: U64 = 0
+    if parse_dec_u64(ptr_add(sn, 5), &num)
+      return build_input_event_device(udev, sn, ptr_add(sn, 5))
+    end
+  elsif cstr_eq(subsystem, "drm")
+    sn: Ptr[U8] = sysname
+    if cstr_starts_with(sn, "card")
+      num: U64 = 0
+      if parse_dec_u64(ptr_add(sn, 4), &num)
+        return build_drm_device(udev, sn, num)
+      end
+    elsif cstr_starts_with(sn, "renderD")
+      num: U64 = 0
+      if parse_dec_u64(ptr_add(sn, 7), &num)
+        return build_drm_device(udev, sn, num)
+      end
+    end
+  end
+  nil
+end
+
+@[nogc]
+@[visibility("default")]
+@[export("udev_device_new_from_device_id")]
+def udev_device_new_from_device_id(udev: Ptr[PdevCtx]?, id: Ptr[U8]?) -> Ptr[PdevDevice]?
+  _ = udev
+  _ = id
+  nil
+end
+
+@[nogc]
+@[visibility("default")]
+@[export("udev_device_new_from_environment")]
+def udev_device_new_from_environment(udev: Ptr[PdevCtx]?) -> Ptr[PdevDevice]?
+  _ = udev
+  nil
+end
+
+@[nogc]
+@[visibility("default")]
+@[export("udev_device_get_parent")]
+def udev_device_get_parent(dev: Ptr[PdevDevice]?) -> Ptr[PdevDevice]?
+  if dev == nil
+    return nil
+  end
+  d: Ptr[PdevDevice] = dev
+  d.parent
+end
+
+@[nogc]
+@[visibility("default")]
+@[export("udev_device_get_parent_with_subsystem_devtype")]
+def udev_device_get_parent_with_subsystem_devtype(dev: Ptr[PdevDevice]?, subsystem: Ptr[U8]?, devtype: Ptr[U8]?) -> Ptr[PdevDevice]?
+  if dev == nil or subsystem == nil
+    return nil
+  end
+  d0: Ptr[PdevDevice] = dev
+  cur_opt = d0.parent
+  while cur_opt != nil
+    cur: Ptr[PdevDevice] = cur_opt
+    if cstr_eq(cur.subsystem, subsystem)
+      if devtype == nil or cstr_eq(cur.devtype, devtype)
+        return cur
+      end
+    end
+    cur_opt = cur.parent
+  end
+  nil
+end
+
+@[nogc]
+@[visibility("default")]
+@[export("udev_device_get_devpath")]
+def udev_device_get_devpath(dev: Ptr[PdevDevice]?) -> Ptr[U8]?
+  if dev == nil
+    return nil
+  end
+  d: Ptr[PdevDevice] = dev
+  d.devpath
+end
+
+@[nogc]
+@[visibility("default")]
+@[export("udev_device_get_subsystem")]
+def udev_device_get_subsystem(dev: Ptr[PdevDevice]?) -> Ptr[U8]?
+  if dev == nil
+    return nil
+  end
+  d: Ptr[PdevDevice] = dev
+  d.subsystem
+end
+
+@[nogc]
+@[visibility("default")]
+@[export("udev_device_get_devtype")]
+def udev_device_get_devtype(dev: Ptr[PdevDevice]?) -> Ptr[U8]?
+  if dev == nil
+    return nil
+  end
+  d: Ptr[PdevDevice] = dev
+  d.devtype
+end
+
+@[nogc]
+@[visibility("default")]
+@[export("udev_device_get_syspath")]
+def udev_device_get_syspath(dev: Ptr[PdevDevice]?) -> Ptr[U8]?
+  if dev == nil
+    return nil
+  end
+  d: Ptr[PdevDevice] = dev
+  d.syspath
+end
+
+@[nogc]
+@[visibility("default")]
+@[export("udev_device_get_sysname")]
+def udev_device_get_sysname(dev: Ptr[PdevDevice]?) -> Ptr[U8]?
+  if dev == nil
+    return nil
+  end
+  d: Ptr[PdevDevice] = dev
+  d.sysname
+end
+
+@[nogc]
+@[visibility("default")]
+@[export("udev_device_get_sysnum")]
+def udev_device_get_sysnum(dev: Ptr[PdevDevice]?) -> Ptr[U8]?
+  if dev == nil
+    return nil
+  end
+  d: Ptr[PdevDevice] = dev
+  d.sysnum
+end
+
+@[nogc]
+@[visibility("default")]
+@[export("udev_device_get_devnode")]
+def udev_device_get_devnode(dev: Ptr[PdevDevice]?) -> Ptr[U8]?
+  if dev == nil
+    return nil
+  end
+  d: Ptr[PdevDevice] = dev
+  d.devnode
+end
+
+@[nogc]
+@[visibility("default")]
+@[export("udev_device_get_is_initialized")]
+def udev_device_get_is_initialized(dev: Ptr[PdevDevice]?) -> I32
+  if dev == nil
+    return 0
+  end
+  d: Ptr[PdevDevice] = dev
+  d.is_init
+end
+
+@[nogc]
+@[visibility("default")]
+@[export("udev_device_get_devlinks_list_entry")]
+def udev_device_get_devlinks_list_entry(dev: Ptr[PdevDevice]?) -> Ptr[PdevListEntry]?
+  if dev == nil
+    return nil
+  end
+  d: Ptr[PdevDevice] = dev
+  d.devlinks
+end
+
+@[nogc]
+@[visibility("default")]
+@[export("udev_device_get_properties_list_entry")]
+def udev_device_get_properties_list_entry(dev: Ptr[PdevDevice]?) -> Ptr[PdevListEntry]?
+  if dev == nil
+    return nil
+  end
+  d: Ptr[PdevDevice] = dev
+  d.props
+end
+
+@[nogc]
+@[visibility("default")]
+@[export("udev_device_get_tags_list_entry")]
+def udev_device_get_tags_list_entry(dev: Ptr[PdevDevice]?) -> Ptr[PdevListEntry]?
+  if dev == nil
+    return nil
+  end
+  d: Ptr[PdevDevice] = dev
+  d.tags
+end
+
+@[nogc]
+@[visibility("default")]
+@[export("udev_device_get_current_tags_list_entry")]
+def udev_device_get_current_tags_list_entry(dev: Ptr[PdevDevice]?) -> Ptr[PdevListEntry]?
+  if dev == nil
+    return nil
+  end
+  d: Ptr[PdevDevice] = dev
+  d.tags
+end
+
+@[nogc]
+@[visibility("default")]
+@[export("udev_device_get_sysattr_list_entry")]
+def udev_device_get_sysattr_list_entry(dev: Ptr[PdevDevice]?) -> Ptr[PdevListEntry]?
+  if dev == nil
+    return nil
+  end
+  d: Ptr[PdevDevice] = dev
+  d.sysattrs
+end
+
+@[nogc]
+@[visibility("default")]
+@[export("udev_device_get_property_value")]
+def udev_device_get_property_value(dev: Ptr[PdevDevice]?, key: Ptr[U8]?) -> Ptr[U8]?
+  if dev == nil
+    return nil
+  end
+  d: Ptr[PdevDevice] = dev
+  list_find_value(d.props, key)
+end
+
+@[nogc]
+@[visibility("default")]
+@[export("udev_device_get_driver")]
+def udev_device_get_driver(dev: Ptr[PdevDevice]?) -> Ptr[U8]?
+  if dev == nil
+    return nil
+  end
+  d: Ptr[PdevDevice] = dev
+  d.driver
+end
+
+@[nogc]
+@[visibility("default")]
+@[export("udev_device_get_devnum")]
+def udev_device_get_devnum(dev: Ptr[PdevDevice]?) -> U64
+  if dev == nil
+    return 0
+  end
+  d: Ptr[PdevDevice] = dev
+  d.devnum
+end
+
+@[nogc]
+@[visibility("default")]
+@[export("udev_device_get_action")]
+def udev_device_get_action(dev: Ptr[PdevDevice]?) -> Ptr[U8]?
+  if dev == nil
+    return nil
+  end
+  d: Ptr[PdevDevice] = dev
+  d.action
+end
+
+@[nogc]
+@[visibility("default")]
+@[export("udev_device_get_seqnum")]
+def udev_device_get_seqnum(dev: Ptr[PdevDevice]?) -> U64
+  if dev == nil
+    return 0
+  end
+  d: Ptr[PdevDevice] = dev
+  d.seqnum
+end
+
+@[nogc]
+@[visibility("default")]
+@[export("udev_device_get_usec_since_initialized")]
+def udev_device_get_usec_since_initialized(dev: Ptr[PdevDevice]?) -> U64
+  _ = dev
+  0
+end
+
+@[nogc]
+@[visibility("default")]
+@[export("udev_device_get_sysattr_value")]
+def udev_device_get_sysattr_value(dev: Ptr[PdevDevice]?, sysattr: Ptr[U8]?) -> Ptr[U8]?
+  if dev == nil or sysattr == nil
+    return nil
+  end
+  d: Ptr[PdevDevice] = dev
+  v = list_find_value(d.sysattrs, sysattr)
+  if v != nil
+    return v
+  end
+  p_opt: Ptr[PdevDevice]? = d.parent
+  if p_opt != nil
+    p: Ptr[PdevDevice] = p_opt
+    return list_find_value(p.sysattrs, sysattr)
+  end
+  nil
+end
+
+@[nogc]
+@[visibility("default")]
+@[export("udev_device_set_sysattr_value")]
+def udev_device_set_sysattr_value(dev: Ptr[PdevDevice]?, sysattr: Ptr[U8]?, value: Ptr[U8]?) -> I32
+  if dev == nil or sysattr == nil
+    return -1
+  end
+  d: Ptr[PdevDevice] = dev
+  list_set(&d.sysattrs, sysattr, value)
+  0
+end
+
+@[nogc]
+@[visibility("default")]
+@[export("udev_device_has_tag")]
+def udev_device_has_tag(dev: Ptr[PdevDevice]?, tag: Ptr[U8]?) -> I32
+  if dev == nil or tag == nil
+    return 0
+  end
+  d: Ptr[PdevDevice] = dev
+  if list_find_value(d.tags, tag) != nil
+    return 1
+  end
+  0
+end
+
+@[nogc]
+@[visibility("default")]
+@[export("udev_device_has_current_tag")]
+def udev_device_has_current_tag(dev: Ptr[PdevDevice]?, tag: Ptr[U8]?) -> I32
+  udev_device_has_tag(dev, tag)
+end
+
+@[nogc]
+@[visibility("default")]
+@[export("udev_enumerate_new")]
+def udev_enumerate_new(udev: Ptr[PdevCtx]?) -> Ptr[PdevEnumerate]?
+  raw_opt = c_calloc(1, sizeof[PdevEnumerate]())
+  if raw_opt == nil
+    return nil
+  end
+  en = bitcast[Ptr[PdevEnumerate]](raw_opt)
+  en.refcount = 1
+  en.udev = pdev_ref_internal(udev)
+  en
+end
+
+@[nogc]
+@[visibility("default")]
+@[export("udev_enumerate_ref")]
+def udev_enumerate_ref(en: Ptr[PdevEnumerate]?) -> Ptr[PdevEnumerate]?
+  if en != nil
+    e: Ptr[PdevEnumerate] = en
+    ref_inc(&e.refcount)
+  end
+  en
+end
+
+@[nogc]
+@[visibility("default")]
+@[export("udev_enumerate_unref")]
+def udev_enumerate_unref(en: Ptr[PdevEnumerate]?) -> Ptr[PdevEnumerate]?
+  if en == nil
+    return nil
+  end
+  e: Ptr[PdevEnumerate] = en
+  if !ref_dec_zero(&e.refcount)
+    return e
+  end
+  _ = udev_unref(e.udev)
+  list_free_all(e.match_subsystems)
+  list_free_all(e.nomatch_subsystems)
+  list_free_all(e.match_props)
+  list_free_all(e.match_sysattrs)
+  list_free_all(e.nomatch_sysattrs)
+  list_free_all(e.match_sysnames)
+  list_free_all(e.entries)
+  c_free(bitcast[Ptr[Void]?](e))
+  nil
+end
+
+@[nogc]
+@[visibility("default")]
+@[export("udev_enumerate_get_udev")]
+def udev_enumerate_get_udev(en: Ptr[PdevEnumerate]?) -> Ptr[PdevCtx]?
+  if en == nil
+    return nil
+  end
+  e: Ptr[PdevEnumerate] = en
+  e.udev
+end
+
+@[nogc]
+@[visibility("default")]
+@[export("udev_enumerate_add_match_subsystem")]
+def udev_enumerate_add_match_subsystem(en: Ptr[PdevEnumerate]?, subsystem: Ptr[U8]?) -> I32
+  if en == nil or subsystem == nil
+    return -1
+  end
+  e: Ptr[PdevEnumerate] = en
+  list_push(&e.match_subsystems, subsystem, "")
+  0
+end
+
+@[nogc]
+@[visibility("default")]
+@[export("udev_enumerate_add_nomatch_subsystem")]
+def udev_enumerate_add_nomatch_subsystem(en: Ptr[PdevEnumerate]?, subsystem: Ptr[U8]?) -> I32
+  if en == nil or subsystem == nil
+    return -1
+  end
+  e: Ptr[PdevEnumerate] = en
+  list_push(&e.nomatch_subsystems, subsystem, "")
+  0
+end
+
+@[nogc]
+@[visibility("default")]
+@[export("udev_enumerate_add_match_sysattr")]
+def udev_enumerate_add_match_sysattr(en: Ptr[PdevEnumerate]?, sysattr: Ptr[U8]?, value: Ptr[U8]?) -> I32
+  if en == nil or sysattr == nil
+    return -1
+  end
+  e: Ptr[PdevEnumerate] = en
+  list_push(&e.match_sysattrs, sysattr, value)
+  0
+end
+
+@[nogc]
+@[visibility("default")]
+@[export("udev_enumerate_add_nomatch_sysattr")]
+def udev_enumerate_add_nomatch_sysattr(en: Ptr[PdevEnumerate]?, sysattr: Ptr[U8]?, value: Ptr[U8]?) -> I32
+  if en == nil or sysattr == nil
+    return -1
+  end
+  e: Ptr[PdevEnumerate] = en
+  list_push(&e.nomatch_sysattrs, sysattr, value)
+  0
+end
+
+@[nogc]
+@[visibility("default")]
+@[export("udev_enumerate_add_match_property")]
+def udev_enumerate_add_match_property(en: Ptr[PdevEnumerate]?, property: Ptr[U8]?, value: Ptr[U8]?) -> I32
+  if en == nil or property == nil
+    return -1
+  end
+  e: Ptr[PdevEnumerate] = en
+  list_push(&e.match_props, property, value)
+  0
+end
+
+@[nogc]
+@[visibility("default")]
+@[export("udev_enumerate_add_match_sysname")]
+def udev_enumerate_add_match_sysname(en: Ptr[PdevEnumerate]?, sysname: Ptr[U8]?) -> I32
+  if en == nil or sysname == nil
+    return -1
+  end
+  e: Ptr[PdevEnumerate] = en
+  list_push(&e.match_sysnames, sysname, "")
+  0
+end
+
+@[nogc]
+@[visibility("default")]
+@[export("udev_enumerate_add_match_tag")]
+def udev_enumerate_add_match_tag(en: Ptr[PdevEnumerate]?, tag: Ptr[U8]?) -> I32
+  _ = en
+  _ = tag
+  0
+end
+
+@[nogc]
+@[visibility("default")]
+@[export("udev_enumerate_add_match_parent")]
+def udev_enumerate_add_match_parent(en: Ptr[PdevEnumerate]?, parent: Ptr[PdevDevice]?) -> I32
+  _ = en
+  _ = parent
+  0
+end
+
+@[nogc]
+@[visibility("default")]
+@[export("udev_enumerate_add_match_is_initialized")]
+def udev_enumerate_add_match_is_initialized(en: Ptr[PdevEnumerate]?) -> I32
+  _ = en
+  0
+end
+
+@[nogc]
+@[visibility("default")]
+@[export("udev_enumerate_add_syspath")]
+def udev_enumerate_add_syspath(en: Ptr[PdevEnumerate]?, syspath: Ptr[U8]?) -> I32
+  if en == nil or syspath == nil
+    return -1
+  end
+  e: Ptr[PdevEnumerate] = en
+  list_push(&e.entries, syspath, "")
+  0
+end
+
+@[nogc]
+@[visibility("default")]
+@[export("udev_enumerate_scan_devices")]
+def udev_enumerate_scan_devices(en: Ptr[PdevEnumerate]?) -> I32
+  if en == nil
+    return -1
+  end
+  e: Ptr[PdevEnumerate] = en
+  list_free_all(e.entries)
+  e.entries = nil
+
+  # On Linux, Mesa checks for a GPU by tripping over every mouse and thermostat in
+  # /dev/input unless filtered; skip /dev/input here whenever only "drm" is asked for.
+  # Scan /dev/input/event* only when input subsystem is wanted
+  dir_in: Ptr[Void]? = nil
+  if enum_wants_subsystem(e, "input")
+    dir_in = c_opendir("/dev/input")
+  end
+  if dir_in != nil
+    dp: Ptr[Void] = dir_in
+    while true
+      ent_opt = c_readdir64(dp)
+      if ent_opt == nil
+        break
+      end
+      name = ptr_add(ent_opt, dirent64_name_off)
+      if cstr_starts_with(name, "event")
+        num: U64 = 0
+        if parse_dec_u64(ptr_add(name, 5), &num)
+          d_opt = build_input_event_device(e.udev, name, ptr_add(name, 5))
+          if d_opt != nil
+            d: Ptr[PdevDevice] = d_opt
+            if enum_matches_device(e, d)
+              list_push(&e.entries, d.syspath, "")
+            end
+            _ = udev_device_unref(d)
+          end
+        end
+      end
+    end
+    _ = c_closedir(dp)
+  end
+
+  # Scan /dev/dri/{card*,renderD*} only when drm subsystem is wanted
+  dir_drm: Ptr[Void]? = nil
+  if enum_wants_subsystem(e, "drm")
+    dir_drm = c_opendir("/dev/dri")
+  end
+  if dir_drm != nil
+    dp: Ptr[Void] = dir_drm
+    while true
+      ent_opt = c_readdir64(dp)
+      if ent_opt == nil
+        break
+      end
+      name = ptr_add(ent_opt, dirent64_name_off)
+      minor: U64 = 0
+      valid = false
+      if cstr_starts_with(name, "card")
+        valid = parse_dec_u64(ptr_add(name, 4), &minor)
+      elsif cstr_starts_with(name, "renderD")
+        valid = parse_dec_u64(ptr_add(name, 7), &minor)
+      end
+      if valid
+        d_opt = build_drm_device(e.udev, name, minor)
+        if d_opt != nil
+          d: Ptr[PdevDevice] = d_opt
+          if enum_matches_device(e, d)
+            list_push(&e.entries, d.syspath, "")
+          end
+          _ = udev_device_unref(d)
+        end
+      end
+    end
+    _ = c_closedir(dp)
+  end
+  0
+end
+
+@[nogc]
+@[visibility("default")]
+@[export("udev_enumerate_scan_subsystems")]
+def udev_enumerate_scan_subsystems(en: Ptr[PdevEnumerate]?) -> I32
+  _ = en
+  0
+end
+
+@[nogc]
+@[visibility("default")]
+@[export("udev_enumerate_get_list_entry")]
+def udev_enumerate_get_list_entry(en: Ptr[PdevEnumerate]?) -> Ptr[PdevListEntry]?
+  if en == nil
+    return nil
+  end
+  e: Ptr[PdevEnumerate] = en
+  e.entries
+end
+
+@[nogc]
+@[visibility("default")]
+@[export("udev_monitor_new_from_netlink")]
+def udev_monitor_new_from_netlink(udev: Ptr[PdevCtx]?, name: Ptr[U8]?) -> Ptr[PdevMonitor]?
+  _ = name
+  raw_opt = c_calloc(1, sizeof[PdevMonitor]())
+  if raw_opt == nil
+    return nil
+  end
+  m = bitcast[Ptr[PdevMonitor]](raw_opt)
+  m.refcount = 1
+  m.udev = pdev_ref_internal(udev)
+  m.fd = -1
+  m.write_fd = -1
+
+  fds = StaticArray[I32, 2].zero()
+  if c_pipe(&fds[0]) == 0
+    _ = c_fcntl(fds[0], f_setfd, fd_cloexec)
+    _ = c_fcntl(fds[0], f_setfl, o_nonblock)
+    _ = c_fcntl(fds[1], f_setfd, fd_cloexec)
+    m.fd = fds[0]
+    m.write_fd = fds[1]
+  end
+  m
+end
+
+@[nogc]
+@[visibility("default")]
+@[export("udev_monitor_ref")]
+def udev_monitor_ref(mon: Ptr[PdevMonitor]?) -> Ptr[PdevMonitor]?
+  if mon != nil
+    m: Ptr[PdevMonitor] = mon
+    ref_inc(&m.refcount)
+  end
+  mon
+end
+
+@[nogc]
+@[visibility("default")]
+@[export("udev_monitor_unref")]
+def udev_monitor_unref(mon: Ptr[PdevMonitor]?) -> Ptr[PdevMonitor]?
+  if mon == nil
+    return nil
+  end
+  m: Ptr[PdevMonitor] = mon
+  if !ref_dec_zero(&m.refcount)
+    return m
+  end
+  if m.fd >= 0
+    _ = c_close(m.fd)
+  end
+  if m.write_fd >= 0
+    _ = c_close(m.write_fd)
+  end
+  _ = udev_unref(m.udev)
+  c_free(bitcast[Ptr[Void]?](m))
+  nil
+end
+
+@[nogc]
+@[visibility("default")]
+@[export("udev_monitor_get_udev")]
+def udev_monitor_get_udev(mon: Ptr[PdevMonitor]?) -> Ptr[PdevCtx]?
+  if mon == nil
+    return nil
+  end
+  m: Ptr[PdevMonitor] = mon
+  m.udev
+end
+
+@[nogc]
+@[visibility("default")]
+@[export("udev_monitor_enable_receiving")]
+def udev_monitor_enable_receiving(mon: Ptr[PdevMonitor]?) -> I32
+  _ = mon
+  0
+end
+
+@[nogc]
+@[visibility("default")]
+@[export("udev_monitor_set_receive_buffer_size")]
+def udev_monitor_set_receive_buffer_size(mon: Ptr[PdevMonitor]?, size: I32) -> I32
+  _ = mon
+  _ = size
+  0
+end
+
+@[nogc]
+@[visibility("default")]
+@[export("udev_monitor_get_fd")]
+def udev_monitor_get_fd(mon: Ptr[PdevMonitor]?) -> I32
+  if mon == nil
+    return -1
+  end
+  m: Ptr[PdevMonitor] = mon
+  m.fd
+end
+
+@[nogc]
+@[visibility("default")]
+@[export("udev_monitor_receive_device")]
+def udev_monitor_receive_device(mon: Ptr[PdevMonitor]?) -> Ptr[PdevDevice]?
+  _ = mon
+  nil
+end
+
+@[nogc]
+@[visibility("default")]
+@[export("udev_monitor_filter_add_match_subsystem_devtype")]
+def udev_monitor_filter_add_match_subsystem_devtype(mon: Ptr[PdevMonitor]?, subsystem: Ptr[U8]?, devtype: Ptr[U8]?) -> I32
+  _ = mon
+  _ = subsystem
+  _ = devtype
+  0
+end
+
+@[nogc]
+@[visibility("default")]
+@[export("udev_monitor_filter_add_match_tag")]
+def udev_monitor_filter_add_match_tag(mon: Ptr[PdevMonitor]?, tag: Ptr[U8]?) -> I32
+  _ = mon
+  _ = tag
+  0
+end
+
+@[nogc]
+@[visibility("default")]
+@[export("udev_monitor_filter_update")]
+def udev_monitor_filter_update(mon: Ptr[PdevMonitor]?) -> I32
+  _ = mon
+  0
+end
+
+@[nogc]
+@[visibility("default")]
+@[export("udev_monitor_filter_remove")]
+def udev_monitor_filter_remove(mon: Ptr[PdevMonitor]?) -> I32
+  _ = mon
+  0
+end
+
+@[nogc]
+@[visibility("default")]
+@[export("udev_queue_new")]
+def udev_queue_new(udev: Ptr[PdevCtx]?) -> Ptr[PdevQueue]?
+  raw_opt = c_calloc(1, sizeof[PdevQueue]())
+  if raw_opt == nil
+    return nil
+  end
+  q = bitcast[Ptr[PdevQueue]](raw_opt)
+  q.refcount = 1
+  q.udev = pdev_ref_internal(udev)
+  q
+end
+
+@[nogc]
+@[visibility("default")]
+@[export("udev_queue_ref")]
+def udev_queue_ref(q: Ptr[PdevQueue]?) -> Ptr[PdevQueue]?
+  if q != nil
+    pq: Ptr[PdevQueue] = q
+    ref_inc(&pq.refcount)
+  end
+  q
+end
+
+@[nogc]
+@[visibility("default")]
+@[export("udev_queue_unref")]
+def udev_queue_unref(q: Ptr[PdevQueue]?) -> Ptr[PdevQueue]?
+  if q == nil
+    return nil
+  end
+  pq: Ptr[PdevQueue] = q
+  if ref_dec_zero(&pq.refcount)
+    _ = udev_unref(pq.udev)
+    c_free(bitcast[Ptr[Void]?](pq))
+    return nil
+  end
+  pq
+end
+
+@[nogc]
+@[visibility("default")]
+@[export("udev_queue_get_udev")]
+def udev_queue_get_udev(q: Ptr[PdevQueue]?) -> Ptr[PdevCtx]?
+  if q == nil
+    return nil
+  end
+  pq: Ptr[PdevQueue] = q
+  pq.udev
+end
+
+@[nogc]
+@[visibility("default")]
+@[export("udev_queue_get_kernel_seqnum")]
+def udev_queue_get_kernel_seqnum(q: Ptr[PdevQueue]?) -> U64
+  _ = q
+  0
+end
+
+@[nogc]
+@[visibility("default")]
+@[export("udev_queue_get_udev_seqnum")]
+def udev_queue_get_udev_seqnum(q: Ptr[PdevQueue]?) -> U64
+  _ = q
+  0
+end
+
+@[nogc]
+@[visibility("default")]
+@[export("udev_queue_get_udev_is_active")]
+def udev_queue_get_udev_is_active(q: Ptr[PdevQueue]?) -> I32
+  _ = q
+  1
+end
+
+@[nogc]
+@[visibility("default")]
+@[export("udev_queue_get_queue_is_empty")]
+def udev_queue_get_queue_is_empty(q: Ptr[PdevQueue]?) -> I32
+  _ = q
+  1
+end
+
+@[nogc]
+@[visibility("default")]
+@[export("udev_queue_get_seqnum_is_finished")]
+def udev_queue_get_seqnum_is_finished(q: Ptr[PdevQueue]?, seqnum: U64) -> I32
+  _ = q
+  _ = seqnum
+  1
+end
+
+@[nogc]
+@[visibility("default")]
+@[export("udev_queue_get_seqnum_sequence_is_finished")]
+def udev_queue_get_seqnum_sequence_is_finished(q: Ptr[PdevQueue]?, start: U64, end_seq: U64) -> I32
+  _ = q
+  _ = start
+  _ = end_seq
+  1
+end
+
+@[nogc]
+@[visibility("default")]
+@[export("udev_queue_get_fd")]
+def udev_queue_get_fd(q: Ptr[PdevQueue]?) -> I32
+  _ = q
+  -1
+end
+
+@[nogc]
+@[visibility("default")]
+@[export("udev_queue_flush")]
+def udev_queue_flush(q: Ptr[PdevQueue]?) -> I32
+  _ = q
+  0
+end
+
+@[nogc]
+@[visibility("default")]
+@[export("udev_queue_get_queued_list_entry")]
+def udev_queue_get_queued_list_entry(q: Ptr[PdevQueue]?) -> Ptr[PdevListEntry]?
+  _ = q
+  nil
+end
+
+@[nogc]
+@[visibility("default")]
+@[export("udev_hwdb_new")]
+def udev_hwdb_new(udev: Ptr[PdevCtx]?) -> Ptr[PdevHwdb]?
+  _ = udev
+  raw_opt = c_calloc(1, sizeof[PdevHwdb]())
+  if raw_opt == nil
+    return nil
+  end
+  h = bitcast[Ptr[PdevHwdb]](raw_opt)
+  h.refcount = 1
+  h
+end
+
+@[nogc]
+@[visibility("default")]
+@[export("udev_hwdb_ref")]
+def udev_hwdb_ref(hwdb: Ptr[PdevHwdb]?) -> Ptr[PdevHwdb]?
+  if hwdb != nil
+    h: Ptr[PdevHwdb] = hwdb
+    ref_inc(&h.refcount)
+  end
+  hwdb
+end
+
+@[nogc]
+@[visibility("default")]
+@[export("udev_hwdb_unref")]
+def udev_hwdb_unref(hwdb: Ptr[PdevHwdb]?) -> Ptr[PdevHwdb]?
+  if hwdb == nil
+    return nil
+  end
+  h: Ptr[PdevHwdb] = hwdb
+  if ref_dec_zero(&h.refcount)
+    c_free(bitcast[Ptr[Void]?](h))
+    return nil
+  end
+  h
+end
+
+@[nogc]
+@[visibility("default")]
+@[export("udev_hwdb_get_properties_list_entry")]
+def udev_hwdb_get_properties_list_entry(hwdb: Ptr[PdevHwdb]?, modalias: Ptr[U8]?, flags: U32) -> Ptr[PdevListEntry]?
+  _ = hwdb
+  _ = modalias
+  _ = flags
+  nil
+end

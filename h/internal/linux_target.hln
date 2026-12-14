@@ -1,0 +1,1119 @@
+# SPDX-License-Identifier: BSD-3-Clause
+# Copyright (c) 2026 buntatoes
+#
+# Tier 1 Core Linux ELF / script target inspection and FreeBSD Linuxulator
+# runtime environment assembly for Pisco.
+
+import "std/binary" as binary
+import "std/fs" as fs
+import "std/map" as map
+import "std/path" as path
+import "std/str" as str
+import "internal/fsutil" as fsutil
+import "internal/posix" as posix
+import "internal/steamrt" as steamrt
+
+enum TargetKind
+  unknown
+  windows_pe
+  linux_elf
+  freebsd_elf
+  linux_script
+  script
+end
+
+struct TargetInfo
+  kind: TargetKind
+  bits: I32
+  raw_path: String
+  exec_path: String
+  prepend_args: Array[String]
+
+  def is_linux_target() -> Bool
+    @kind == TargetKind.linux_elf or @kind == TargetKind.linux_script
+  end
+end
+
+struct ShebangSpec
+  interp: String
+  arg: String
+end
+
+def kind_name(k: TargetKind) -> String
+  match k
+  when .windows_pe
+    "windows_pe"
+  when .linux_elf
+    "linux_elf"
+  when .freebsd_elf
+    "freebsd_elf"
+  when .linux_script
+    "linux_script"
+  when .script
+    "script"
+  else
+    "unknown"
+  end
+end
+
+def empty_target(raw_path: String) -> TargetInfo
+  TargetInfo.new(TargetKind.unknown, 0, raw_path, raw_path, Array[String].new())
+end
+
+def read_file_prefix(file_path: String, max_bytes: Usize) -> Array[U8]
+  out = Array[U8].new()
+  fd = posix.open_fd(file_path, posix.o_rdonly, 0)
+  if fd < 0
+    return out
+  end
+  buf = Heap.alloc_slice[U8](max_bytes)
+  defer Heap.free_slice(buf)
+  n = posix.read_fd(fd, buf)
+  posix.close_fd(fd)
+  if n > 0
+    limit = n.to_usize
+    if limit > max_bytes
+      limit = max_bytes
+    end
+    i: Usize = 0
+    while i < limit
+      out.push(buf[i])
+      i += 1
+    end
+  end
+  out
+end
+
+def slice_equals_str(data: Slice[U8], off: Usize, len: Usize, needle: String) -> Bool
+  if off + len > data.len
+    return false
+  end
+  s = data.slice(off, off + len).to_string
+  str.contains(s, needle)
+end
+
+def classify_elf_pt_interp(hdr: Slice[U8], elf_class: U8) -> String
+  if elf_class == 2 and hdr.len >= 64
+    phoff = binary.get_u64_le(hdr, 32).to_usize
+    phentsize = binary.get_u16_le(hdr, 54).to_usize
+    phnum = binary.get_u16_le(hdr, 56).to_usize
+    if phoff > 0 and phentsize >= 56 and phnum > 0 and phnum <= 64
+      i: Usize = 0
+      while i < phnum
+        ent = phoff + (i * phentsize)
+        if ent + 56 > hdr.len
+          break
+        end
+        ptype = binary.get_u32_le(hdr, ent)
+        if ptype == 3
+          poff = binary.get_u64_le(hdr, ent + 8).to_usize
+          psize = binary.get_u64_le(hdr, ent + 32).to_usize
+          if psize > 0 and poff + psize <= hdr.len
+            if slice_equals_str(hdr, poff, psize, "ld-elf")
+              return "freebsd"
+            end
+            if slice_equals_str(hdr, poff, psize, "ld-linux") or slice_equals_str(hdr, poff, psize, "ld-musl")
+              return "linux"
+            end
+          end
+        end
+        i += 1
+      end
+    end
+  elsif elf_class == 1 and hdr.len >= 52
+    phoff = binary.get_u32_le(hdr, 28).to_usize
+    phentsize = binary.get_u16_le(hdr, 42).to_usize
+    phnum = binary.get_u16_le(hdr, 44).to_usize
+    if phoff > 0 and phentsize >= 32 and phnum > 0 and phnum <= 64
+      i: Usize = 0
+      while i < phnum
+        ent = phoff + (i * phentsize)
+        if ent + 32 > hdr.len
+          break
+        end
+        ptype = binary.get_u32_le(hdr, ent)
+        if ptype == 3
+          poff = binary.get_u32_le(hdr, ent + 4).to_usize
+          psize = binary.get_u32_le(hdr, ent + 16).to_usize
+          if psize > 0 and poff + psize <= hdr.len
+            if slice_equals_str(hdr, poff, psize, "ld-elf")
+              return "freebsd"
+            end
+            if slice_equals_str(hdr, poff, psize, "ld-linux") or slice_equals_str(hdr, poff, psize, "ld-musl")
+              return "linux"
+            end
+          end
+        end
+        i += 1
+      end
+    end
+  end
+  ""
+end
+
+def parse_shebang(hdr: Slice[U8]) -> ShebangSpec?
+  if hdr.len < 2 or hdr[0] != '#' or hdr[1] != '!'
+    return nil
+  end
+  i: Usize = 2
+  while i < hdr.len and hdr[i] != '\n' and hdr[i] != '\r'
+    i += 1
+  end
+  line = str.trim(hdr.slice(2, i).to_string)
+  if line.len == 0
+    return nil
+  end
+  sp: Usize? = nil
+  k: Usize = 0
+  while k < line.len
+    if line[k] == ' ' or line[k] == '\t'
+      sp = k
+      break
+    end
+    k += 1
+  end
+  if sp == nil
+    return ShebangSpec.new(line, "")
+  end
+  interp = line.slice(0, sp).to_string
+  arg = str.trim(line.slice(sp + 1, line.len).to_string)
+  ShebangSpec.new(interp, arg)
+end
+
+def has_pe_extension(file_path: String) -> Bool
+  low = str.to_lower(file_path)
+  str.ends_with(low, ".exe") or str.ends_with(low, ".msi") or str.ends_with(low, ".bat") or str.ends_with(low, ".cmd")
+end
+
+def strip_compat_linux_prefix(p: String, compat_root: String) -> String
+  if compat_root.len > 0 and str.starts_with(p, compat_root + "/")
+    return p.slice(compat_root.len, p.len).to_string
+  end
+  p
+end
+
+def resolve_script_target(
+  file_path: String,
+  spec: ShebangSpec,
+  is_freebsd_host: Bool,
+  compat_root: String,
+  assume_linux_context: Bool
+) -> TargetInfo
+  args = Array[String].new()
+  if !is_freebsd_host
+    args.push(spec.interp)
+    if spec.arg.len > 0
+      args.push(spec.arg)
+    end
+    args.push(file_path)
+    return TargetInfo.new(TargetKind.linux_script, 0, file_path, spec.interp, args)
+  end
+
+  if str.starts_with(spec.interp, compat_root + "/")
+    args.push(spec.interp)
+    if spec.arg.len > 0
+      args.push(spec.arg)
+    end
+    args.push(file_path)
+    return TargetInfo.new(TargetKind.linux_script, 0, file_path, spec.interp, args)
+  end
+
+  clean_interp = strip_compat_linux_prefix(spec.interp, compat_root)
+  compat_interp = compat_root + clean_interp
+  compat_exists = fsutil.file_exists(compat_interp, true)
+  is_bash = str.contains(path.basename(clean_interp), "bash")
+
+  if compat_exists and (is_bash or assume_linux_context)
+    args.push(compat_interp)
+    if spec.arg.len > 0
+      args.push(spec.arg)
+    end
+    args.push(file_path)
+    return TargetInfo.new(TargetKind.linux_script, 0, file_path, compat_interp, args)
+  end
+
+  args.push(spec.interp)
+  if spec.arg.len > 0
+    args.push(spec.arg)
+  end
+  args.push(file_path)
+  TargetInfo.new(TargetKind.script, 0, file_path, spec.interp, args)
+end
+
+def inspect_header_bytes(
+  hdr: Slice[U8],
+  file_path: String,
+  is_freebsd_host: Bool,
+  compat_root: String,
+  assume_linux_context: Bool
+) -> TargetInfo
+  if hdr.len >= 2 and hdr[0] == 'M' and hdr[1] == 'Z'
+    return TargetInfo.new(TargetKind.windows_pe, 0, file_path, file_path, Array[String].new())
+  end
+
+  if hdr.len >= 20 and hdr[0] == 0x7F and hdr[1] == 'E' and hdr[2] == 'L' and hdr[3] == 'F'
+    bits: I32 = 0
+    if hdr[4] == 1
+      bits = 32
+    elsif hdr[4] == 2
+      bits = 64
+    end
+    osabi = hdr[7]
+    if osabi == 9
+      return TargetInfo.new(TargetKind.freebsd_elf, bits, file_path, file_path, Array[String].new())
+    end
+    pt_kind = classify_elf_pt_interp(hdr, hdr[4])
+    if pt_kind == "freebsd"
+      return TargetInfo.new(TargetKind.freebsd_elf, bits, file_path, file_path, Array[String].new())
+    end
+    return TargetInfo.new(TargetKind.linux_elf, bits, file_path, file_path, Array[String].new())
+  end
+
+  sb = parse_shebang(hdr)
+  if sb != nil
+    return resolve_script_target(file_path, sb, is_freebsd_host, compat_root, assume_linux_context)
+  end
+
+  if has_pe_extension(file_path)
+    return TargetInfo.new(TargetKind.windows_pe, 0, file_path, file_path, Array[String].new())
+  end
+  empty_target(file_path)
+end
+
+def directory_has_linux_elf(dir_path: String) -> Bool
+  if dir_path.len == 0 or !fsutil.is_dir(dir_path)
+    return false
+  end
+  res = fs.list_dir(dir_path)
+  match res
+  when .ok(entries)
+    i: Usize = 0
+    while i < entries.len and i < 32
+      cand = path.join(dir_path, entries[i].name)
+      if fsutil.is_regular_file(cand)
+        bytes = read_file_prefix(cand, 256)
+        if bytes.len >= 20 and bytes[0] == 0x7F and bytes[1] == 'E' and bytes[2] == 'L' and bytes[3] == 'F'
+          t = inspect_header_bytes(bytes.as_slice, cand, true, "/compat/linux", false)
+          if t.kind == TargetKind.linux_elf
+            return true
+          end
+        end
+      end
+      i += 1
+    end
+  when .err(_)
+    return false
+  end
+  false
+end
+
+def find_executable_arg(game_args: Array[String], env_map: StrMap) -> String
+  if game_args.len == 0
+    return ""
+  end
+  first = game_args[0]
+  if fsutil.file_exists(first, true) and !fsutil.is_dir(first)
+    return first
+  end
+  resolved = posix.resolve_in_path(env_map, first)
+  if resolved.len > 0
+    return resolved
+  end
+  lsu_path = env_map.get("LSU_LINUX_PATH") ?? ""
+  if lsu_path.len > 0
+    alt_env = StrMap.new()
+    alt_env.set("PATH", lsu_path)
+    alt_resolved = posix.resolve_in_path(alt_env, first)
+    if alt_resolved.len > 0
+      return alt_resolved
+    end
+  end
+  i: Usize = 1
+  while i < game_args.len
+    cand = game_args[i]
+    if !str.starts_with(cand, "-") and !str.contains(cand, "=")
+      if fsutil.file_exists(cand, true) and !fsutil.is_dir(cand)
+        return cand
+      end
+    end
+    i += 1
+  end
+  first
+end
+
+def inspect_command_target(game_args: Array[String], env_map: StrMap) -> TargetInfo
+  exe = find_executable_arg(game_args, env_map)
+  if exe.len == 0
+    return empty_target("")
+  end
+  if has_pe_extension(exe)
+    return TargetInfo.new(TargetKind.windows_pe, 0, exe, exe, Array[String].new())
+  end
+  bytes = read_file_prefix(exe, 4096)
+  if bytes.len == 0
+    return empty_target(exe)
+  end
+  is_fbsd = (Target.os == "freebsd")
+  assume_linux = false
+  if is_fbsd
+    if directory_has_linux_elf(path.dirname(exe))
+      assume_linux = true
+    elsif (env_map.get("STEAM_COMPAT_INSTALL_PATH") ?? "").len > 0
+      assume_linux = true
+    end
+  end
+  inspect_header_bytes(bytes.as_slice, exe, is_fbsd, "/compat/linux", assume_linux)
+end
+
+def filter_freebsd_lib_paths(raw: String) -> String
+  if raw.len == 0
+    return ""
+  end
+  kept = Array[String].new()
+  parts = str.split(raw, ':')
+  i: Usize = 0
+  while i < parts.len
+    p = parts[i]
+    if p.len > 0 and !str.starts_with(p, "/usr/local/") and !str.starts_with(p, "/lib/casper") and !str.contains(p, "/shochu")
+      kept.push(p)
+    end
+    i += 1
+  end
+  str.join(kept, ":")
+end
+
+def reclaim_lsu_env(env_map: StrMap) -> Void
+  # Undo FreeBSD <-> Linux environment translation applied by lsu-linux-to-freebsd-env.
+  if env_map.has("LSU_LINUX_LD_LIBRARY_PATH")
+    val = env_map.get("LSU_LINUX_LD_LIBRARY_PATH") ?? ""
+    if val.len > 0
+      env_map.set("LD_LIBRARY_PATH", val)
+    else
+      _ = env_map.remove("LD_LIBRARY_PATH")
+    end
+    _ = env_map.remove("LSU_LINUX_LD_LIBRARY_PATH")
+  elsif env_map.has("LD_LIBRARY_PATH")
+    cleaned = filter_freebsd_lib_paths(env_map.get("LD_LIBRARY_PATH") ?? "")
+    if cleaned.len > 0
+      env_map.set("LD_LIBRARY_PATH", cleaned)
+    else
+      _ = env_map.remove("LD_LIBRARY_PATH")
+    end
+  end
+
+  if env_map.has("LSU_LINUX_LD_PRELOAD")
+    val = env_map.get("LSU_LINUX_LD_PRELOAD") ?? ""
+    if val.len > 0
+      env_map.set("LD_PRELOAD", val)
+    else
+      _ = env_map.remove("LD_PRELOAD")
+    end
+    _ = env_map.remove("LSU_LINUX_LD_PRELOAD")
+  end
+
+  if env_map.has("LSU_LINUX_LIBGL_DRIVERS_PATH")
+    val = env_map.get("LSU_LINUX_LIBGL_DRIVERS_PATH") ?? ""
+    if val.len > 0
+      env_map.set("LIBGL_DRIVERS_PATH", val)
+    else
+      _ = env_map.remove("LIBGL_DRIVERS_PATH")
+    end
+    _ = env_map.remove("LSU_LINUX_LIBGL_DRIVERS_PATH")
+  end
+
+  if env_map.has("LSU_LINUX_PATH")
+    val = env_map.get("LSU_LINUX_PATH") ?? ""
+    if val.len > 0
+      env_map.set("PATH", val)
+    end
+    _ = env_map.remove("LSU_LINUX_PATH")
+  end
+
+  stale = [
+    "LSU_FBSD_LD_LIBRARY_PATH",
+    "LSU_FBSD_LD_PRELOAD",
+    "LSU_FBSD_LIBGL_DRIVERS_PATH",
+    "LSU_FBSD_PATH",
+    "LD_32_LIBMAP",
+    "LD_LIBMAP",
+    "SHOCHUPREFIX",
+    "SHOCHULOADER",
+    "SHOCHUSERVER",
+    "SHOCHUDLLPATH",
+    "SHOCHUDEBUG",
+    "SHOCHU_FSYNC",
+    "SHOCHU_ESYNC",
+    "ORIG_LD_LIBRARY_PATH"
+  ]
+  si: Usize = 0
+  while si < stale.len
+    _ = env_map.remove(stale[si])
+    si += 1
+  end
+end
+
+def discover_scout_runtime_roots(env_map: StrMap, steam_client: String) -> Array[String]
+  roots = Array[String].new()
+  sr_env = env_map.get("STEAM_RUNTIME") ?? ""
+  if sr_env.len > 0 and fsutil.is_dir(sr_env)
+    roots.push(sr_env)
+  end
+  if steam_client.len > 0
+    legacy = path.join(steam_client, "steamapps/common/LegacySteamRuntime/steam-runtime")
+    if fsutil.is_dir(legacy) and !fsutil.same_file(legacy, sr_env)
+      roots.push(legacy)
+    end
+    u12 = path.join(steam_client, "ubuntu12_32/steam-runtime")
+    if fsutil.is_dir(u12) and !fsutil.same_file(u12, sr_env) and !fsutil.same_file(u12, legacy)
+      roots.push(u12)
+    end
+  end
+  roots
+end
+
+def append_unique_str(out: Array[String], cand: String) -> Void
+  if cand.len == 0
+    return
+  end
+  norm = str.trim_right(cand, "/")
+  if norm.len == 0
+    norm = "/"
+  end
+  i: Usize = 0
+  while i < out.len
+    if out[i] == norm
+      return
+    end
+    i += 1
+  end
+  out.push(norm)
+end
+
+def append_unique_dir(out: Array[String], cand: String) -> Void
+  if cand.len == 0 or !fsutil.is_dir(cand)
+    return
+  end
+  append_unique_str(out, cand)
+end
+
+def append_unique_linux_sys_dir(out: Array[String], cand: String) -> Void
+  if cand.len == 0
+    return
+  end
+  if fsutil.is_dir(cand)
+    append_unique_str(out, cand)
+    return
+  end
+  if Target.os == "freebsd" and str.starts_with(cand, "/") and !str.starts_with(cand, "/compat/linux")
+    if fsutil.is_dir("/compat/linux" + cand)
+      append_unique_str(out, cand)
+    end
+  end
+end
+
+def ensure_runtime_compat_pins(rt_roots: Array[String], pins_dir: String, env_map: StrMap) -> String
+  if rt_roots.len == 0 or pins_dir.len == 0
+    return ""
+  end
+  pin_pango = env_map.get("PISCO_LINUX_PIN_PANGO") ?? ""
+  if pin_pango != "1"
+    return ""
+  end
+  libs = ["libpango-1.0.so.0", "libpangocairo-1.0.so.0", "libpangoft2-1.0.so.0"]
+  _ = fs.mkdir_all(pins_dir)
+  created = false
+  ri: Usize = 0
+  while ri < rt_roots.len
+    src_dir = path.join(rt_roots[ri], "i386/usr/lib/i386-linux-gnu")
+    if fsutil.is_dir(src_dir)
+      li: Usize = 0
+      while li < libs.len
+        src = path.join(src_dir, libs[li])
+        dst = path.join(pins_dir, libs[li])
+        if fsutil.file_exists(src, true)
+          if fsutil.file_exists(dst, false)
+            _ = fs.remove(dst)
+          end
+          _ = fs.symlink(src, dst)
+          created = true
+        end
+        li += 1
+      end
+      if created
+        return pins_dir
+      end
+    end
+    ri += 1
+  end
+  ""
+end
+
+def build_linux_ld_library_path(
+  existing_ld: String,
+  game_dir: String,
+  steam_client: String,
+  rt_roots: Array[String],
+  compat_pins_dir: String,
+  host_shim_dirs: Array[String],
+  system_lib_dirs: Array[String]
+) -> String
+  out = Array[String].new()
+
+  # Linux dynamic linking is an archaeological dig through mutually suspicious
+  # LD_LIBRARY_PATH layers hoping the least broken libgcc_s is standing on top.
+  # 1. Host FreeBSD Linuxulator library shims (e.g. pdev, fakeudev, fakepulse, fakenm).
+  hi: Usize = 0
+  while hi < host_shim_dirs.len
+    append_unique_dir(out, host_shim_dirs[hi])
+    hi += 1
+  end
+
+  # 2. Session compatibility pin directory (ordered ahead of host libs when requested).
+  append_unique_dir(out, compat_pins_dir)
+
+  # 3. Steam Runtime pinned libraries.
+  ri: Usize = 0
+  while ri < rt_roots.len
+    append_unique_dir(out, path.join(rt_roots[ri], "pinned_libs_32"))
+    append_unique_dir(out, path.join(rt_roots[ri], "pinned_libs_64"))
+    ri += 1
+  end
+
+  # 4. Game library directories.
+  if game_dir.len > 0
+    append_unique_dir(out, path.join(game_dir, "bin"))
+    append_unique_dir(out, path.join(game_dir, "lib"))
+    append_unique_dir(out, game_dir)
+  end
+
+  # 5. System Linux libraries ahead of unpinned Steam Runtime so host Mesa/libgcc_s match.
+  si: Usize = 0
+  while si < system_lib_dirs.len
+    append_unique_linux_sys_dir(out, system_lib_dirs[si])
+    si += 1
+  end
+
+  # 6. Steam client runtime directories.
+  if steam_client.len > 0
+    append_unique_dir(out, path.join(steam_client, "linux32"))
+    append_unique_dir(out, path.join(steam_client, "linux64"))
+    append_unique_dir(out, path.join(steam_client, "ubuntu12_32"))
+    append_unique_dir(out, path.join(steam_client, "ubuntu12_64"))
+  end
+
+  # 7. Unpinned Steam Runtime library fallbacks.
+  ui: Usize = 0
+  while ui < rt_roots.len
+    rt = rt_roots[ui]
+    append_unique_dir(out, path.join(rt, "i386/lib/i386-linux-gnu"))
+    append_unique_dir(out, path.join(rt, "i386/usr/lib/i386-linux-gnu"))
+    append_unique_dir(out, path.join(rt, "i386/lib"))
+    append_unique_dir(out, path.join(rt, "i386/usr/lib"))
+    append_unique_dir(out, path.join(rt, "amd64/lib/x86_64-linux-gnu"))
+    append_unique_dir(out, path.join(rt, "amd64/usr/lib/x86_64-linux-gnu"))
+    append_unique_dir(out, path.join(rt, "amd64/lib"))
+    append_unique_dir(out, path.join(rt, "amd64/usr/lib"))
+    ui += 1
+  end
+
+  # 8. Preserve remaining user/Steam entries without reordering pinned dirs above.
+  if existing_ld.len > 0
+    parts = str.split(existing_ld, ':')
+    ei: Usize = 0
+    while ei < parts.len
+      append_unique_dir(out, parts[ei])
+      ei += 1
+    end
+  end
+
+  str.join(out, ":")
+end
+
+def default_freebsd_lx_shim_dirs() -> Array[String]
+  [
+    "/usr/local/steam-utils/lib32/fakeudev",
+    "/usr/local/steam-utils/lib32/fakepulse",
+    "/usr/local/steam-utils/lib32/fakenm",
+    "/usr/local/steam-utils/lib64/fakeudev",
+    "/usr/local/steam-utils/lib64/fakepulse"
+  ]
+end
+
+def default_freebsd_linuxulator_sys_libs() -> Array[String]
+  ["/usr/lib", "/usr/lib64", "/lib", "/lib64"]
+end
+
+def sanitize_linux_preload(existing: String, lxshim_pattern: String) -> String
+  kept = Array[String].new()
+  if lxshim_pattern.len > 0
+    kept.push(lxshim_pattern)
+  end
+  if existing.len > 0
+    parts = str.split(existing, ':')
+    i: Usize = 0
+    while i < parts.len
+      tok = str.trim(parts[i])
+      if tok.len > 0 and tok != lxshim_pattern and !str.contains(tok, "/usr/local/steam-utils/lib") and !str.contains(tok, "steamfix.so") and !str.contains(tok, "libSegFault.so")
+        kept.push(tok)
+      end
+      i += 1
+    end
+  end
+  str.join(kept, ":")
+end
+
+def is_nonzero_env_flag(raw: String) -> Bool
+  trimmed = str.trim(raw)
+  trimmed.len > 0 and trimmed != "0" and trimmed != "false" and trimmed != "no"
+end
+
+def append_linux_preload_token(existing: String, token: String) -> String
+  if token.len == 0
+    return existing
+  end
+  if existing.len == 0
+    return token
+  end
+  parts = str.split(existing, ':')
+  i: Usize = 0
+  while i < parts.len
+    if str.trim(parts[i]) == token
+      return existing
+    end
+    i += 1
+  end
+  existing + ":" + token
+end
+
+def strip_linux_preload_token(existing: String, needle: String) -> String
+  if existing.len == 0 or needle.len == 0
+    return existing
+  end
+  kept = Array[String].new()
+  parts = str.split(existing, ':')
+  i: Usize = 0
+  while i < parts.len
+    tok = str.trim(parts[i])
+    if tok.len > 0 and !str.contains(tok, needle)
+      kept.push(tok)
+    end
+    i += 1
+  end
+  str.join(kept, ":")
+end
+
+def configure_linux_crash_trace_in(env_map: StrMap, has32: Bool, has64: Bool, bits: I32) -> String
+  if is_nonzero_env_flag(env_map.get("PISCO_MALLOC_CHECK") ?? "")
+    return configure_linux_malloc_check_in(env_map, has32, has64, bits)
+  end
+  want_trace = is_nonzero_env_flag(env_map.get("PISCO_CRASH_TRACE") ?? "") or is_nonzero_env_flag(env_map.get("PROTON_LOG") ?? "")
+  if !want_trace or (!has32 and !has64)
+    return ""
+  end
+  if !env_map.has("SEGFAULT_SIGNALS")
+    env_map.set("SEGFAULT_SIGNALS", "segv bus abrt ill fpe")
+  end
+  if !env_map.has("SEGFAULT_USE_ALTSTACK")
+    env_map.set("SEGFAULT_USE_ALTSTACK", "1")
+  end
+  select_linux_system_lib_token(has32, has64, bits, "libSegFault.so")
+end
+
+def select_linux_system_lib_token(has32: Bool, has64: Bool, bits: I32, soname: String) -> String
+  if has32 and has64
+    return "/${LIB}/" + soname
+  end
+  if bits == 64 and has64
+    return "/lib64/" + soname
+  end
+  if has32
+    return "/lib/" + soname
+  end
+  "/lib64/" + soname
+end
+
+def configure_linux_malloc_check_in(env_map: StrMap, has32: Bool, has64: Bool, bits: I32) -> String
+  if !has32 and !has64
+    return ""
+  end
+  if !env_map.has("GLIBC_TUNABLES")
+    env_map.set("GLIBC_TUNABLES", "glibc.malloc.check=3")
+  end
+  select_linux_system_lib_token(has32, has64, bits, "libc_malloc_debug.so.0")
+end
+
+def configure_linux_crash_trace(env_map: StrMap, bits: I32, is_freebsd_host: Bool) -> String
+  prefix = ""
+  if is_freebsd_host
+    prefix = "/compat/linux"
+  end
+  if is_nonzero_env_flag(env_map.get("PISCO_MALLOC_CHECK") ?? "")
+    mhas32 = fsutil.file_exists(prefix + "/lib/libc_malloc_debug.so.0", true)
+    mhas64 = fsutil.file_exists(prefix + "/lib64/libc_malloc_debug.so.0", true)
+    return configure_linux_malloc_check_in(env_map, mhas32, mhas64, bits)
+  end
+  has32 = fsutil.file_exists(prefix + "/lib/libSegFault.so", true)
+  has64 = fsutil.file_exists(prefix + "/lib64/libSegFault.so", true)
+  configure_linux_crash_trace_in(env_map, has32, has64, bits)
+end
+
+def build_linux_exec_argv(target: TargetInfo, game_args: Array[String], cmdline_append: Array[String]) -> Array[String]
+  argv = Array[String].new()
+  pi: Usize = 0
+  while pi < target.prepend_args.len
+    argv.push(target.prepend_args[pi])
+    pi += 1
+  end
+  if target.prepend_args.len > 0
+    # target.prepend_args ends with script path, replacing game_args[0]
+    ai: Usize = 1
+    while ai < game_args.len
+      argv.push(game_args[ai])
+      ai += 1
+    end
+  else
+    gi: Usize = 0
+    while gi < game_args.len
+      argv.push(game_args[gi])
+      gi += 1
+    end
+  end
+  ci: Usize = 0
+  while ci < cmdline_append.len
+    argv.push(cmdline_append[ci])
+    ci += 1
+  end
+  argv
+end
+
+def is_source_linux_binary(p: String) -> Bool
+  if p.len == 0
+    return false
+  end
+  base = path.basename(p)
+  base == "hl2.sh" or base == "hl2_linux"
+end
+
+def is_source_linux_target(target: TargetInfo) -> Bool
+  is_source_linux_binary(target.raw_path) or is_source_linux_binary(target.exec_path)
+end
+
+def array_contains_str(items: Array[String], val: String) -> Bool
+  i: Usize = 0
+  while i < items.len
+    if items[i] == val
+      return true
+    end
+    i += 1
+  end
+  false
+end
+
+def build_linux_session_argv(
+  target: TargetInfo,
+  game_args: Array[String],
+  cmdline_append: Array[String],
+  env_map: StrMap,
+  is_freebsd_host: Bool
+) -> Array[String]
+  argv = build_linux_exec_argv(target, game_args, cmdline_append)
+  want_trace = is_nonzero_env_flag(env_map.get("PISCO_CRASH_TRACE") ?? "") or is_nonzero_env_flag(env_map.get("PROTON_LOG") ?? "")
+  if is_freebsd_host and want_trace and is_source_linux_target(target) and !is_nonzero_env_flag(env_map.get("PISCO_KEEP_BREAKPAD") ?? "")
+    if !array_contains_str(argv, "-nobreakpad")
+      argv.push("-nobreakpad")
+    end
+  end
+  argv
+end
+
+def resolve_space_free_lxshim_dir(pisco_linux_dir: String, compat_base_dir: String, env_map: StrMap) -> String
+  clean_src = str.trim_right(pisco_linux_dir, "/")
+  if clean_src.len == 0 or !fsutil.is_dir(clean_src)
+    return ""
+  end
+  if !str.contains(clean_src, " ")
+    return clean_src + "/"
+  end
+
+  link_dir = ""
+  if compat_base_dir.len > 0 and !str.contains(compat_base_dir, " ")
+    link_dir = path.join(compat_base_dir, "lxshim")
+  else
+    xdg = env_map.get("XDG_RUNTIME_DIR") ?? ""
+    home = env_map.get("HOME") ?? ""
+    if xdg.len > 0 and !str.contains(xdg, " ")
+      link_dir = path.join(xdg, "pisco-lxshim")
+    elsif home.len > 0 and !str.contains(home, " ")
+      link_dir = path.join(home, ".cache/pisco-lxshim")
+    else
+      return clean_src + "/"
+    end
+  end
+
+  parent = path.dirname(link_dir)
+  if parent.len > 0
+    _ = fs.mkdir_all(parent)
+  end
+  if fsutil.file_exists(link_dir, false)
+    _ = fs.remove(link_dir)
+  end
+  _ = fs.symlink(clean_src, link_dir)
+  if fsutil.is_dir(link_dir)
+    return link_dir + "/"
+  end
+  clean_src + "/"
+end
+
+def discover_freebsd_pulse_server_in(env_map: StrMap, tmp_dir: String) -> String
+  existing = str.trim(env_map.get("PULSE_SERVER") ?? "")
+  if existing.len > 0
+    return existing
+  end
+  xdg = str.trim(env_map.get("XDG_RUNTIME_DIR") ?? "")
+  if xdg.len > 0
+    xdg_sock = path.join(xdg, "pulse/native")
+    if fsutil.file_exists(xdg_sock, true)
+      return "unix:" + xdg_sock
+    end
+  end
+  if tmp_dir.len > 0
+    res = fs.list_dir(tmp_dir)
+    match res
+    when .ok(entries)
+      i: Usize = 0
+      while i < entries.len
+        nm = entries[i].name
+        if str.starts_with(nm, "pulse-") and str.ends_with(nm, ".sock")
+          cand = path.join(tmp_dir, nm)
+          if fsutil.file_exists(cand, true)
+            return "unix:" + cand
+          end
+        end
+        i += 1
+      end
+    when .err(_)
+      # ignore
+    end
+  end
+  ""
+end
+
+def filter_shim_dirs_excluding(host_shims: Array[String], substr: String) -> Array[String]
+  out = Array[String].new()
+  i: Usize = 0
+  while i < host_shims.len
+    hs = host_shims[i]
+    if !str.contains(hs, substr)
+      out.push(hs)
+    end
+    i += 1
+  end
+  out
+end
+
+def configure_freebsd_linux_audio_in(
+  env_map: StrMap,
+  tmp_dir: String,
+  host_shims: Array[String],
+  sys_libs: Array[String]
+) -> Array[String]
+  no_pulse = (env_map.get("PISCO_NO_LX_PULSE") ?? "") == "1"
+  pulse_srv = ""
+  if !no_pulse
+    pulse_srv = discover_freebsd_pulse_server_in(env_map, tmp_dir)
+  end
+
+  if pulse_srv.len > 0
+    if !env_map.has("PULSE_SERVER")
+      env_map.set("PULSE_SERVER", pulse_srv)
+    end
+    cur_sdl = str.to_lower(str.trim(env_map.get("SDL_AUDIODRIVER") ?? ""))
+    if cur_sdl.len == 0 or (cur_sdl == "alsa" and (env_map.get("PISCO_KEEP_SDL_AUDIODRIVER") ?? "") != "1")
+      env_map.set("SDL_AUDIODRIVER", "pulseaudio")
+    end
+    if !env_map.has("ALSOFT_DRIVERS")
+      env_map.set("ALSOFT_DRIVERS", "pulse,oss")
+    end
+    append_unique_str(sys_libs, "/usr/lib/pulseaudio")
+    append_unique_str(sys_libs, "/usr/lib64/pulseaudio")
+    return filter_shim_dirs_excluding(host_shims, "/fakepulse")
+  end
+
+  if !env_map.has("SDL_AUDIODRIVER")
+    env_map.set("SDL_AUDIODRIVER", "alsa")
+  end
+  if !env_map.has("ALSOFT_DRIVERS")
+    env_map.set("ALSOFT_DRIVERS", "oss")
+  end
+  host_shims
+end
+
+def filter_ld_library_path_excluding(ld_path: String, substr: String) -> String
+  if ld_path.len == 0 or substr.len == 0
+    return ld_path
+  end
+  parts = str.split(ld_path, ':')
+  kept = Array[String].new()
+  i: Usize = 0
+  while i < parts.len
+    seg = parts[i]
+    if seg.len > 0 and !str.contains(seg, substr)
+      kept.push(seg)
+    end
+    i += 1
+  end
+  str.join(kept, ":")
+end
+
+def has_shim_dir_substr(host_shims: Array[String], substr: String) -> Bool
+  i: Usize = 0
+  while i < host_shims.len
+    if str.contains(host_shims[i], substr)
+      return true
+    end
+    i += 1
+  end
+  false
+end
+
+def prepend_pisco_linux_shim_dirs(pisco_lib_dir: String, host_shims: Array[String], enable_pisco_pdev: Bool) -> Array[String]
+  out = Array[String].new()
+  p32 = path.join(pisco_lib_dir, "linux/lib")
+  p64 = path.join(pisco_lib_dir, "linux/lib64")
+  has_pisco_pdev = false
+  if enable_pisco_pdev
+    has_pdev32 = fsutil.file_exists(path.join(p32, "libpdev.so.1"), true) or fsutil.file_exists(path.join(p32, "libudev.so.1"), true)
+    has_pdev64 = fsutil.file_exists(path.join(p64, "libpdev.so.1"), true) or fsutil.file_exists(path.join(p64, "libudev.so.1"), true)
+    has_pisco_pdev = has_pdev32 or has_pdev64
+    if has_pdev32
+      out.push(p32)
+    end
+    if has_pdev64
+      out.push(p64)
+    end
+  end
+  base_shims = host_shims
+  if has_pisco_pdev
+    base_shims = filter_shim_dirs_excluding(host_shims, "/fakeudev")
+  end
+  i: Usize = 0
+  while i < base_shims.len
+    out.push(base_shims[i])
+    i += 1
+  end
+  out
+end
+
+def configure_linux_environment(
+  env_map: StrMap,
+  pisco_lib_dir: String,
+  compat_base_dir: String,
+  target: TargetInfo,
+  is_freebsd_host: Bool
+) -> Void
+  if is_freebsd_host
+    reclaim_lsu_env(env_map)
+  end
+
+  steam_client = steamrt.detect_steam_client_path(env_map)
+  if steam_client.len > 0 and !env_map.has("STEAM_COMPAT_CLIENT_INSTALL_PATH")
+    env_map.set("STEAM_COMPAT_CLIENT_INSTALL_PATH", steam_client)
+  end
+
+  rt_roots = discover_scout_runtime_roots(env_map, steam_client)
+  if rt_roots.len > 0 and !env_map.has("STEAM_RUNTIME")
+    env_map.set("STEAM_RUNTIME", rt_roots[0])
+  end
+
+  pins_sub = path.join(compat_base_dir, "linux_pins/32")
+  compat_pins = ensure_runtime_compat_pins(rt_roots, pins_sub, env_map)
+
+  host_shims = Array[String].new()
+  sys_libs = Array[String].new()
+  if is_freebsd_host
+    no_host_shims = env_map.get("PISCO_NO_HOST_LX_SHIMS") ?? ""
+    if no_host_shims != "1"
+      host_shims = default_freebsd_lx_shim_dirs()
+    end
+    no_pdev = (env_map.get("PISCO_NO_LXPDEV") ?? "") == "1" or (env_map.get("PISCO_NO_LXUDEV") ?? "") == "1"
+    host_shims = prepend_pisco_linux_shim_dirs(pisco_lib_dir, host_shims, !no_pdev)
+    sys_libs = default_freebsd_linuxulator_sys_libs()
+    host_shims = configure_freebsd_linux_audio_in(env_map, "/tmp", host_shims, sys_libs)
+
+    # Put /usr/bin:/bin first so Linux userland scripts stop accusing FreeBSD core
+    # utilities of heresy for lacking obscure GNU flags invented in 1997.
+    # Ensure FreeBSD host PATH entries do not shadow Rocky9 Linuxulator core utilities.
+    cur_path = env_map.get("PATH") ?? ""
+    if !str.starts_with(cur_path, "/usr/bin:/bin")
+      if cur_path.len > 0
+        env_map.set("PATH", "/usr/bin:/bin:" + cur_path)
+      else
+        env_map.set("PATH", "/usr/bin:/bin")
+      end
+    end
+  end
+
+  if is_freebsd_host and target.is_linux_target() and target.bits == 32 and !env_map.has("PISCO_LINUX_STACK_KIB")
+    # Linux pthreads happily reserve 16 MiB stacks inside a 32-bit address space
+    # until the heap slams into ld-linux.so like two trains sharing a single tunnel.
+    # Default FreeBSD stack soft limit is 16 MiB, which consumes ~500+ MiB of
+    # 32-bit VA across multi-threaded games and shader compiler thread pools.
+    env_map.set("PISCO_LINUX_STACK_KIB", "2048")
+  end
+
+  game_dir = env_map.get("STEAM_COMPAT_INSTALL_PATH") ?? ""
+  if game_dir.len == 0 and target.raw_path.len > 0
+    game_dir = path.dirname(target.raw_path)
+  end
+
+  # Evict bypassed fakeudev/fakepulse paths before Linux binaries form a competing
+  # shadow government at the tail end of LD_LIBRARY_PATH.
+  existing_ld = env_map.get("LD_LIBRARY_PATH") ?? ""
+  if is_freebsd_host and existing_ld.len > 0
+    if !has_shim_dir_substr(host_shims, "/fakeudev")
+      existing_ld = filter_ld_library_path_excluding(existing_ld, "/fakeudev")
+    end
+    if !has_shim_dir_substr(host_shims, "/fakepulse")
+      existing_ld = filter_ld_library_path_excluding(existing_ld, "/fakepulse")
+    end
+  end
+
+  ld_lib = build_linux_ld_library_path(
+    existing_ld,
+    game_dir,
+    steam_client,
+    rt_roots,
+    compat_pins,
+    host_shims,
+    sys_libs
+  )
+  if ld_lib.len > 0
+    env_map.set("LD_LIBRARY_PATH", ld_lib)
+  end
+
+  if is_freebsd_host and (env_map.get("PISCO_NO_LXSHIM") ?? "") != "1"
+    shim32 = pisco_lib_dir + "linux/lib/libpisco_lxshim.so"
+    shim64 = pisco_lib_dir + "linux/lib64/libpisco_lxshim.so"
+    lx_base = resolve_space_free_lxshim_dir(pisco_lib_dir + "linux", compat_base_dir, env_map)
+    if fsutil.file_exists(shim32, true) and fsutil.file_exists(shim64, true) and lx_base.len > 0
+      lxshim_pat = lx_base + "${LIB}/libpisco_lxshim.so"
+      env_map.set("LD_PRELOAD", sanitize_linux_preload(env_map.get("LD_PRELOAD") ?? "", lxshim_pat))
+    elsif target.bits == 32 and fsutil.file_exists(shim32, true) and lx_base.len > 0
+      env_map.set("LD_PRELOAD", sanitize_linux_preload(env_map.get("LD_PRELOAD") ?? "", lx_base + "lib/libpisco_lxshim.so"))
+    elsif target.bits == 64 and fsutil.file_exists(shim64, true) and lx_base.len > 0
+      env_map.set("LD_PRELOAD", sanitize_linux_preload(env_map.get("LD_PRELOAD") ?? "", lx_base + "lib64/libpisco_lxshim.so"))
+    end
+  end
+
+  if is_nonzero_env_flag(env_map.get("PISCO_NO_OVERLAY") ?? "")
+    cur_preload = env_map.get("LD_PRELOAD") ?? ""
+    if cur_preload.len > 0
+      env_map.set("LD_PRELOAD", strip_linux_preload_token(cur_preload, "gameoverlayrenderer.so"))
+    end
+  end
+
+  crash_trace_pat = configure_linux_crash_trace(env_map, target.bits, is_freebsd_host)
+  if crash_trace_pat.len > 0
+    env_map.set("LD_PRELOAD", append_linux_preload_token(env_map.get("LD_PRELOAD") ?? "", crash_trace_pat))
+  end
+end

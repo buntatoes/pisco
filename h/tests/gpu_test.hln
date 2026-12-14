@@ -114,3 +114,45 @@ def test_user_overrides_never_clobbered() -> Void
     t.assert_eq_str(env_map.get("__GL_GSYNC_ALLOWED") ?? "", "1", "__GL_GSYNC_ALLOWED set")
   end
 end
+
+def test_freebsd_drm_char_gpu_detection() -> Void
+  tmp_opt = posix.make_temp_dir("pisco-drm-gpu-test-")
+  t.assert(tmp_opt != nil, "create temp dir")
+  if tmp_opt == nil
+    return
+  end
+  tmp = tmp_opt
+  defer fs.remove_all(tmp)
+
+  card0_dev = path.join(tmp, "226:0/device")
+  render0_dev = path.join(tmp, "226:128/device")
+  _ = fs.mkdir_all(card0_dev)
+  _ = fs.mkdir_all(render0_dev)
+
+  _ = fs.write_file(path.join(card0_dev, "vendor"), "0x1002\n")
+  _ = fs.write_file(path.join(card0_dev, "device"), "0x744c\n")
+  _ = fs.write_file(path.join(card0_dev, "uevent"), "DRIVER=(null)\nPCI_CLASS=3\nPCI_ID=1002:744C\nPCI_SLOT_NAME=0000:03:00.0\n")
+
+  _ = fs.write_file(path.join(render0_dev, "vendor"), "0x1002\n")
+  _ = fs.write_file(path.join(render0_dev, "device"), "0x744c\n")
+  _ = fs.write_file(path.join(render0_dev, "uevent"), "PCI_CLASS=3\nPCI_SLOT_NAME=0000:03:00.0\n")
+
+  gpus = gpu.detect_drm_gpus_in_dir(tmp)
+  t.assert_eq_i64(gpus.len.to_i64, 1, "deduplicated renderD node; single GPU reported")
+
+  topo = gpu.detect_drm_topology_in_dir(tmp)
+  t.assert(topo != nil, "detected DRM topology")
+  if topo != nil
+    t.assert(topo.primary.vendor == Vendor.amd, "detected AMD GPU")
+    t.assert(topo.primary.tier == SupportTier.verified, "Navi 31 tier verified")
+    t.assert_eq_u64(topo.primary.vendor_id.to_u64, 0x1002, "vendor_id 0x1002")
+    t.assert_eq_u64(topo.primary.device_id.to_u64, 0x744c, "device_id 0x744c")
+    t.assert(!topo.is_hybrid, "single GPU not hybrid")
+  end
+
+  card1_dev = path.join(tmp, "226:1/device")
+  _ = fs.mkdir_all(card1_dev)
+  _ = fs.write_file(path.join(card1_dev, "uevent"), "PCI_CLASS=3\nPCI_ID=8086:56a0\nPCI_SLOT_NAME=0000:04:00.0\n")
+  gpus2 = gpu.detect_drm_gpus_in_dir(tmp)
+  t.assert_eq_i64(gpus2.len.to_i64, 2, "uevent PCI_ID fallback detected second GPU")
+end

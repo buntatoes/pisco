@@ -2,7 +2,7 @@
 
 ## Local Symbols
 
-Pisco does not host a remote symbol server. Preserve local debug symbols with `make unstripped=1 install` (or `zig build` for standalone Debug builds). To index local `.pdb` files into a Microsoft symbol-store tree, use `zig/src/symstore.zig`.
+Pisco does not host a remote symbol server. Preserve local debug symbols with `make unstripped=1 install` (or `zig build` for standalone Debug builds). To index local `.pdb` files into a Microsoft symbol-store tree, use `zig/src/symstore.zig` (temporary Zig utility while migrating to H).
 
 ## Minidumps
 

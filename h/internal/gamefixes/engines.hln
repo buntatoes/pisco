@@ -6,6 +6,7 @@
 import "internal/gamefixes/types" as t
 import "internal/gamefixes/engines/generic" as eng_generic
 import "internal/gamefixes/engines/sdl_love" as eng_sdl_love
+import "internal/gamefixes/engines/source" as eng_source
 import "internal/gamefixes/engines/ue4" as eng_ue4
 import "internal/gamefixes/engines/ue5" as eng_ue5
 import "internal/gamefixes/engines/unity" as eng_unity
@@ -20,6 +21,8 @@ def resolve_engine(kind: EngineKind) -> EngineProfile
     eng_ue5.profile()
   when .sdl_love
     eng_sdl_love.profile()
+  when .source
+    eng_source.profile()
   else
     eng_generic.profile()
   end

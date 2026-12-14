@@ -11,6 +11,7 @@ import "internal/gamefixes/games/g548430_drg" as g_drg
 import "internal/gamefixes/games/g739630_phasmophobia" as g_phasmo
 import "internal/gamefixes/games/g2379780_balatro" as g_balatro
 import "internal/gamefixes/games/g374320_ds3" as g_ds3
+import "internal/gamefixes/games/g550_l4d2" as g_l4d2
 
 def all_profiles() -> Array[GameFixProfile]
   [
@@ -18,7 +19,8 @@ def all_profiles() -> Array[GameFixProfile]
     g_drg.profile(),
     g_phasmo.profile(),
     g_balatro.profile(),
-    g_ds3.profile()
+    g_ds3.profile(),
+    g_l4d2.profile()
   ]
 end
 

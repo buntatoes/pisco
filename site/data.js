@@ -4,23 +4,10 @@ window.PISCO_DATA = {
     repoUrl: "https://github.com/buntatoes/pisco",
     supportedGamesUrl: "https://github.com/buntatoes/pisco/blob/Pisco_Stable/docs/SUPPORTED_GAMES.md",
     issuesUrl: "https://github.com/buntatoes/pisco/issues/new",
-    platformNote: "FreeBSD x86_64 primary target (AMD RADV primary verification; NVIDIA and Intel paths experimental; online anti-cheat unsupported)."
+    platformNote: "FreeBSD x86_64 primary target for Windows games (Shochu/Bitters/Tonic) and native Linux games (Pisco Linux Runtime); AMD RADV/RadeonSI primary verification; NVIDIA and Intel paths experimental; online anti-cheat unsupported."
   },
 
   games: [
-    {
-      title: "9 Kings",
-      appid: "2784470",
-      engine: "Unity (D3D11)",
-      engineSlug: "unity",
-      api: "D3D11",
-      status: "In Progress",
-      executables: ["9Kings.exe"],
-      profileSlug: "g2784470_9kings",
-      tier3Parity: true,
-      regressGate: "Core live pixel + audio gate (probe_pixels, min_mean_luma=30, min_non_black_pct=50, min_color_buckets=20)",
-      notes: "Conversion from Linux to FreeBSD in progress."
-    },
     {
       title: "Balatro",
       appid: "2379780",
@@ -33,6 +20,32 @@ window.PISCO_DATA = {
       tier3Parity: true,
       regressGate: "Core WGL/GLX gate (createWglContext OK, SwapBuffers >= 640x480)",
       notes: "Verified WGL->GLX rendering, LuaJIT low-2GB allocator, WASAPI audio, Steam Cloud, clean exit."
+    },
+    {
+      title: "Left 4 Dead 2",
+      appid: "550",
+      engine: "Source (Linux 32-bit / OpenGL)",
+      engineSlug: "source",
+      api: "OpenGL",
+      status: "Playable",
+      executables: ["hl2.sh", "hl2_linux"],
+      profileSlug: "g550_l4d2",
+      tier3Parity: true,
+      regressGate: "Linuxulator Source gate (PISCO_LINUX_PIN_PANGO=1, libpisco_lxshim.so, libpdev.so.1)",
+      notes: "Native Linux build on FreeBSD Linuxulator via Pisco Linux Runtime (libpisco_lxshim.so, libpdev.so.1, source Pango pins, single-threaded Gallium/Mesa)."
+    },
+    {
+      title: "9 Kings",
+      appid: "2784470",
+      engine: "Unity (D3D11)",
+      engineSlug: "unity",
+      api: "D3D11",
+      status: "In Progress",
+      executables: ["9Kings.exe"],
+      profileSlug: "g2784470_9kings",
+      tier3Parity: true,
+      regressGate: "Core live pixel + audio gate (probe_pixels, min_mean_luma=30, min_non_black_pct=50, min_color_buckets=20)",
+      notes: "Conversion from Linux to FreeBSD in progress."
     },
     {
       title: "Deep Rock Galactic",
@@ -144,14 +157,14 @@ window.PISCO_DATA = {
       name: "pisco",
       tier: "Control Plane",
       lang: "H / Zig",
-      role: "Steam Play launcher, prefix manager, pisco-clean, and pisco-regress verification runner.",
+      role: "Steam Play launcher (Windows & Linux modes), prefix manager, Linuxulator shims (libpisco_lxshim.so, libpdev.so.1), pisco-clean, and pisco-regress.",
       url: "https://github.com/buntatoes/pisco"
     },
     {
       name: "shochu",
       tier: "NT / Win32 Runtime",
       lang: "H / Asm",
-      role: "Standalone PE64 & WoW64 loader, shochuserver daemon, X11/Wayland WSI, WASAPI audio, WinSock2.",
+      role: "Standalone PE64 & WoW64 loader, shochuserver daemon, X11/Wayland WSI, WASAPI audio, WinSock2, and evdev gamepad input.",
       url: "https://github.com/buntatoes/shochu"
     },
     {
@@ -179,7 +192,7 @@ window.PISCO_DATA = {
       name: "potato",
       tier: "XR Bridge",
       lang: "Zig / Asm",
-      role: "OpenXR 1.1 loader (libopenxr_loader.so) and Windows-to-FreeBSD XR runtime bridge.",
+      role: "OpenXR 1.1 loader (libopenxr_loader.so) and Windows-to-FreeBSD/Linux XR runtime bridge.",
       url: "https://github.com/buntatoes/potato"
     },
     {
@@ -254,6 +267,27 @@ window.PISCO_DATA = {
       value: "E:System.NotImplementedException",
       label: "SHOCHU_MONO_TRACE",
       desc: "Trace managed NotImplementedException throws in Unity/Mono titles.",
+      defaultOn: false
+    },
+    {
+      key: "PISCO_NO_LXSHIM",
+      value: "1",
+      label: "PISCO_NO_LXSHIM=1",
+      desc: "Disable libpisco_lxshim.so syscall/sysfs preload in Pisco Linux Runtime mode.",
+      defaultOn: false
+    },
+    {
+      key: "PISCO_NO_LXPDEV",
+      value: "1",
+      label: "PISCO_NO_LXPDEV=1",
+      desc: "Disable libpdev.so.1 (libudev.so.1/libudev.so.0) device enumeration in Linux mode.",
+      defaultOn: false
+    },
+    {
+      key: "PISCO_NO_LX_PULSE",
+      value: "1",
+      label: "PISCO_NO_LX_PULSE=1",
+      desc: "Bypass PulseAudio socket detection and force OSS/ALSA fallback in Linux mode.",
       defaultOn: false
     }
   ],

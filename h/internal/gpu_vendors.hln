@@ -558,6 +558,48 @@ def build_env_defaults(g: Descriptor) -> VendorEnvPlan
   build_env_defaults_for_topology(SystemTopology.new(g, g, true, false, HybridMode.none))
 end
 
+def enrich_pci_gpu_descriptor(g: Descriptor, dev_dir: String, uevent_raw: String, is_3d: Bool) -> Descriptor
+  kdrv = g.kernel_driver
+  drv_link = fs.readlink(path.join(dev_dir, "driver"))
+  match drv_link
+  when .ok(target)
+    kdrv = parse_kernel_driver_from_symlink_target(target)
+  when .err(_)
+    if uevent_raw.len > 0
+      uev_drv = parse_uevent_field(uevent_raw, "DRIVER")
+      if uev_drv != nil and uev_drv != "(null)"
+        kdrv = parse_kernel_driver_from_symlink_target(uev_drv)
+      end
+    end
+  end
+  vram_bytes: U64 = g.vram_bar_bytes
+  rebar = g.rebar_enabled
+  res_raw = posix.read_proc_text(path.join(dev_dir, "resource"))
+  if res_raw != nil
+    vram_bytes = parse_pci_resource_vram_bar_bytes(res_raw)
+    rebar = (vram_bytes >= rebar_min_bytes)
+  end
+  boot_vga = g.is_boot_vga
+  bv_raw = posix.read_proc_text(path.join(dev_dir, "boot_vga"))
+  if bv_raw != nil
+    boot_vga = (str.trim(bv_raw) == "1")
+  end
+  Descriptor.new(
+    g.vendor_id,
+    g.device_id,
+    g.vendor,
+    g.tier,
+    g.pascal_floor_met,
+    g.rtx2000_floor_met,
+    g.is_discrete_hint,
+    kdrv,
+    vram_bytes,
+    rebar,
+    boot_vga,
+    is_3d
+  )
+end
+
 def detect_all_gpus_in_dir(sysfs_dir: String) -> Array[Descriptor]
   out = Array[Descriptor].new()
   res = fs.list_dir(sysfs_dir)
@@ -573,42 +615,7 @@ def detect_all_gpus_in_dir(sysfs_dir: String) -> Array[Descriptor]
         if vendor_raw != nil and device_raw != nil
           g_opt = classify_sysfs_gpu(vendor_raw, device_raw)
           if g_opt != nil
-            g = g_opt
-            is_3d = is_3d_controller_class(class_raw)
-            kdrv = g.kernel_driver
-            drv_link = fs.readlink(path.join(dev_dir, "driver"))
-            match drv_link
-            when .ok(target)
-              kdrv = parse_kernel_driver_from_symlink_target(target)
-            when .err(_)
-              # keep unknown
-            end
-            vram_bytes: U64 = g.vram_bar_bytes
-            rebar = g.rebar_enabled
-            res_raw = posix.read_proc_text(path.join(dev_dir, "resource"))
-            if res_raw != nil
-              vram_bytes = parse_pci_resource_vram_bar_bytes(res_raw)
-              rebar = (vram_bytes >= rebar_min_bytes)
-            end
-            boot_vga = g.is_boot_vga
-            bv_raw = posix.read_proc_text(path.join(dev_dir, "boot_vga"))
-            if bv_raw != nil
-              boot_vga = (str.trim(bv_raw) == "1")
-            end
-            out.push(Descriptor.new(
-              g.vendor_id,
-              g.device_id,
-              g.vendor,
-              g.tier,
-              g.pascal_floor_met,
-              g.rtx2000_floor_met,
-              g.is_discrete_hint,
-              kdrv,
-              vram_bytes,
-              rebar,
-              boot_vga,
-              is_3d
-            ))
+            out.push(enrich_pci_gpu_descriptor(g_opt, dev_dir, "", is_3d_controller_class(class_raw)))
           end
         end
       end
@@ -620,12 +627,149 @@ def detect_all_gpus_in_dir(sysfs_dir: String) -> Array[Descriptor]
   out
 end
 
+def parse_uevent_field(raw_uevent: String, key: String) -> String?
+  prefix = key + "="
+  lines = str.split(raw_uevent, '\n')
+  i: Usize = 0
+  while i < lines.len
+    line = str.trim(lines[i])
+    if str.starts_with(line, prefix)
+      val = str.trim(line.slice(prefix.len, line.len).to_string)
+      if val.len > 0
+        return val
+      end
+      return nil
+    end
+    i += 1
+  end
+  nil
+end
+
+def parse_dec_minor(raw: String) -> U32?
+  t = str.trim(raw)
+  if t.len == 0 or t.len > 6
+    return nil
+  end
+  acc: U32 = 0
+  i: Usize = 0
+  while i < t.len
+    c = t[i]
+    if c < '0' or c > '9'
+      return nil
+    end
+    acc = (acc * 10) + (c - '0').to_u32
+    i += 1
+  end
+  acc
+end
+
+def is_drm_uevent_display_class(raw_uevent: String) -> Bool
+  cls_opt = parse_uevent_field(raw_uevent, "PCI_CLASS")
+  if cls_opt == nil
+    return true
+  end
+  cls = str.trim(cls_opt)
+  if cls == "3" or cls == "03"
+    return true
+  end
+  is_display_controller_class(cls)
+end
+
+def parse_drm_card_entry(drm_char_dir: String, entry_name: String, seen_slots: Array[String]) -> Descriptor?
+  if !str.starts_with(entry_name, "226:")
+    return nil
+  end
+  minor_opt = parse_dec_minor(entry_name.slice(4, entry_name.len).to_string)
+  if minor_opt == nil or minor_opt >= 64
+    return nil
+  end
+  dev_dir = path.join(path.join(drm_char_dir, entry_name), "device")
+  uevent_raw = posix.read_proc_text(path.join(dev_dir, "uevent")) ?? ""
+  if !is_drm_uevent_display_class(uevent_raw)
+    return nil
+  end
+  slot_opt = parse_uevent_field(uevent_raw, "PCI_SLOT_NAME")
+  if slot_opt != nil
+    si: Usize = 0
+    while si < seen_slots.len
+      if seen_slots[si] == slot_opt
+        return nil
+      end
+      si += 1
+    end
+  end
+  vendor_raw = posix.read_proc_text(path.join(dev_dir, "vendor"))
+  device_raw = posix.read_proc_text(path.join(dev_dir, "device"))
+  if vendor_raw == nil or device_raw == nil
+    pci_id_opt = parse_uevent_field(uevent_raw, "PCI_ID")
+    if pci_id_opt != nil
+      parts = str.split(pci_id_opt, ':')
+      if parts.len == 2
+        vendor_raw = "0x" + str.trim(parts[0])
+        device_raw = "0x" + str.trim(parts[1])
+      end
+    end
+  end
+  if vendor_raw == nil or device_raw == nil
+    return nil
+  end
+  g_opt = classify_sysfs_gpu(vendor_raw, device_raw)
+  if g_opt == nil
+    return nil
+  end
+  if slot_opt != nil
+    seen_slots.push(slot_opt)
+  end
+  enrich_pci_gpu_descriptor(g_opt, dev_dir, uevent_raw, false)
+end
+
+def detect_drm_gpus_in_dir(drm_char_dir: String) -> Array[Descriptor]
+  out = Array[Descriptor].new()
+  seen_slots = Array[String].new()
+  res = fs.list_dir(drm_char_dir)
+  match res
+  when .ok(entries)
+    i: Usize = 0
+    while i < entries.len
+      desc_opt = parse_drm_card_entry(drm_char_dir, entries[i].name, seen_slots)
+      if desc_opt != nil
+        out.push(desc_opt)
+      end
+      i += 1
+    end
+  when .err(_)
+    # ignore
+  end
+  out
+end
+
+def detect_drm_topology_in_dir(drm_char_dir: String) -> SystemTopology?
+  analyze_topology(detect_drm_gpus_in_dir(drm_char_dir))
+end
+
+def detect_freebsd_drm_topology() -> SystemTopology?
+  dirs = ["/compat/linux/sys/dev/char", "/sys/dev/char"]
+  i: Usize = 0
+  while i < dirs.len
+    topo = detect_drm_topology_in_dir(dirs[i])
+    if topo != nil
+      return topo
+    end
+    i += 1
+  end
+  nil
+end
+
 def detect_system_topology_in_dir(sysfs_dir: String) -> SystemTopology?
   analyze_topology(detect_all_gpus_in_dir(sysfs_dir))
 end
 
 def detect_system_topology() -> SystemTopology?
-  detect_system_topology_in_dir(default_pci_sysfs_dir)
+  topo = detect_system_topology_in_dir(default_pci_sysfs_dir)
+  if topo != nil
+    return topo
+  end
+  detect_freebsd_drm_topology()
 end
 
 def detect_primary_gpu_in_dir(sysfs_dir: String) -> Descriptor?
@@ -647,6 +791,12 @@ def apply_env_defaults_for_topology(env_map: StrMap, topo: SystemTopology) -> Ve
     i += 1
   end
   plan
+end
+
+def apply_vendor_opt_in_env(env_map: StrMap, g: Descriptor) -> Void
+  if g.vendor == Vendor.amd and (env_map.get("PISCO_AMD_USE_ACO") ?? "") == "1" and !env_map.has("AMD_DEBUG")
+    env_map.set("AMD_DEBUG", "useaco")
+  end
 end
 
 def apply_env_defaults(env_map: StrMap, g: Descriptor) -> VendorEnvPlan

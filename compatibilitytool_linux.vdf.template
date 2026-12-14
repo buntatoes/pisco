@@ -1,0 +1,14 @@
+"compatibilitytools"
+{
+  "compat_tools"
+  {
+    "##INTERNAL_TOOL_NAME##-linux" // Linux-native runtime compatibility tool
+    {
+      "install_path" "."
+      "display_name" "Pisco Linux Runtime"
+
+      "from_oslist"  "linux"
+      "to_oslist"    "linux"
+    }
+  }
+}

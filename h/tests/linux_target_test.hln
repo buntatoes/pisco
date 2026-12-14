@@ -1,0 +1,430 @@
+# SPDX-License-Identifier: BSD-3-Clause
+# Copyright (c) 2026 buntatoes
+
+import "std/binary" as binary
+import "std/fs" as fs
+import "std/map" as map
+import "std/path" as path
+import "std/str" as str
+import "std/test" as t
+import "internal/fsutil" as fsutil
+import "internal/gamefixes/gamefixes" as gamefixes
+import "internal/gamefixes/types" as gft
+import "internal/linux_target" as lx
+import "internal/posix" as posix
+
+def make_elf64_hdr(osabi: U8, interp: String) -> Array[U8]
+  buf = StaticArray[U8, 256].zero()
+  buf[0] = 0x7F
+  buf[1] = 'E'
+  buf[2] = 'L'
+  buf[3] = 'F'
+  buf[4] = 2 # 64-bit
+  buf[5] = 1 # little-endian
+  buf[6] = 1
+  buf[7] = osabi
+  if interp.len > 0
+    binary.put_u64_le(buf.as_slice, 32, 64) # e_phoff
+    binary.put_u16_le(buf.as_slice, 54, 56) # e_phentsize
+    binary.put_u16_le(buf.as_slice, 56, 1)  # e_phnum
+    binary.put_u32_le(buf.as_slice, 64, 3)  # PT_INTERP
+    binary.put_u64_le(buf.as_slice, 64 + 8, 128) # p_offset
+    binary.put_u64_le(buf.as_slice, 64 + 32, interp.len.to_u64 + 1) # p_filesz
+    i: Usize = 0
+    while i < interp.len and 128 + i < 255
+      buf[128 + i] = interp[i]
+      i += 1
+    end
+  end
+  out = Array[U8].new()
+  k: Usize = 0
+  while k < 256
+    out.push(buf[k])
+    k += 1
+  end
+  out
+end
+
+def make_elf32_hdr(osabi: U8, interp: String) -> Array[U8]
+  buf = StaticArray[U8, 256].zero()
+  buf[0] = 0x7F
+  buf[1] = 'E'
+  buf[2] = 'L'
+  buf[3] = 'F'
+  buf[4] = 1 # 32-bit
+  buf[5] = 1 # little-endian
+  buf[6] = 1
+  buf[7] = osabi
+  if interp.len > 0
+    binary.put_u32_le(buf.as_slice, 28, 52) # e_phoff
+    binary.put_u16_le(buf.as_slice, 42, 32) # e_phentsize
+    binary.put_u16_le(buf.as_slice, 44, 1)  # e_phnum
+    binary.put_u32_le(buf.as_slice, 52, 3)  # PT_INTERP
+    binary.put_u32_le(buf.as_slice, 52 + 4, 128) # p_offset
+    binary.put_u32_le(buf.as_slice, 52 + 16, interp.len.to_u32 + 1) # p_filesz
+    i: Usize = 0
+    while i < interp.len and 128 + i < 255
+      buf[128 + i] = interp[i]
+      i += 1
+    end
+  end
+  out = Array[U8].new()
+  k: Usize = 0
+  while k < 256
+    out.push(buf[k])
+    k += 1
+  end
+  out
+end
+
+def test_inspect_pe_and_elf_headers() -> Void
+  pe_bytes = Array[U8].new()
+  pe_bytes.push('M')
+  pe_bytes.push('Z')
+  pe_bytes.push(0x90)
+  pe_bytes.push(0x00)
+  t_pe = lx.inspect_header_bytes(pe_bytes.as_slice, "/games/foo/game.exe", true, "/compat/linux", false)
+  t.assert(t_pe.kind == TargetKind.windows_pe, "MZ classifies as windows_pe")
+  t.assert(!t_pe.is_linux_target(), "PE is not linux target")
+
+  elf64_sysv = make_elf64_hdr(0, "/lib64/ld-linux-x86-64.so.2")
+  t_l64 = lx.inspect_header_bytes(elf64_sysv.as_slice, "/games/foo/game64", true, "/compat/linux", false)
+  t.assert(t_l64.kind == TargetKind.linux_elf, "Linux ELF64 detected")
+  t.assert_eq_i64(t_l64.bits.to_i64, 64, "ELF64 bits == 64")
+  t.assert(t_l64.is_linux_target(), "ELF64 is linux target")
+
+  elf32_gnu = make_elf32_hdr(3, "/lib/ld-linux.so.2")
+  t_l32 = lx.inspect_header_bytes(elf32_gnu.as_slice, "/games/foo/hl2_linux", true, "/compat/linux", false)
+  t.assert(t_l32.kind == TargetKind.linux_elf, "Linux ELF32 detected")
+  t.assert_eq_i64(t_l32.bits.to_i64, 32, "ELF32 bits == 32")
+
+  fbsd_osabi = make_elf64_hdr(9, "")
+  t_fb1 = lx.inspect_header_bytes(fbsd_osabi.as_slice, "/usr/local/bin/pisco", true, "/compat/linux", false)
+  t.assert(t_fb1.kind == TargetKind.freebsd_elf, "FreeBSD OSABI=9 detected")
+  t.assert(!t_fb1.is_linux_target(), "FreeBSD ELF not treated as Linux")
+
+  fbsd_interp = make_elf64_hdr(0, "/libexec/ld-elf.so.1")
+  t_fb2 = lx.inspect_header_bytes(fbsd_interp.as_slice, "/usr/local/bin/tool", true, "/compat/linux", false)
+  t.assert(t_fb2.kind == TargetKind.freebsd_elf, "FreeBSD ld-elf PT_INTERP detected")
+end
+
+def str_to_bytes(s: String) -> Array[U8]
+  out = Array[U8].new()
+  i: Usize = 0
+  while i < s.len
+    out.push(s[i])
+    i += 1
+  end
+  out
+end
+
+def test_shebang_parsing_and_freebsd_resolution() -> Void
+  tmp_opt = posix.make_temp_dir("pisco-lx-shebang-")
+  t.assert(tmp_opt != nil, "create temp dir")
+  if tmp_opt == nil
+    return
+  end
+  tmp = tmp_opt
+  defer fs.remove_all(tmp)
+
+  compat = path.join(tmp, "compat/linux")
+  _ = fs.mkdir_all(path.join(compat, "bin"))
+  _ = fs.write_file(path.join(compat, "bin/bash"), "ELF")
+  _ = fs.write_file(path.join(compat, "bin/sh"), "ELF")
+
+  bash_arr = str_to_bytes("#!/bin/bash -eu\necho hi\n")
+  bash_hdr = bash_arr.as_slice
+  sb_opt = lx.parse_shebang(bash_hdr)
+  t.assert(sb_opt != nil, "parse bash shebang")
+  if sb_opt != nil
+    t.assert_eq_str(sb_opt.interp, "/bin/bash", "shebang interp")
+    t.assert_eq_str(sb_opt.arg, "-eu", "shebang arg")
+  end
+
+  script_path = "/games/foo/run_game.sh"
+  ti = lx.inspect_header_bytes(bash_hdr, script_path, true, compat, false)
+  t.assert(ti.kind == TargetKind.linux_script, "bash script -> linux_script")
+  t.assert_eq_str(ti.exec_path, path.join(compat, "bin/bash"), "resolved bash inside compat root")
+  t.assert_eq_i64(ti.prepend_args.len.to_i64, 3, "prepend interp + arg + script")
+
+  sh_arr = str_to_bytes("#!/bin/sh\nexec ./game\n")
+  sh_hdr = sh_arr.as_slice
+  ti_sh = lx.inspect_header_bytes(sh_hdr, script_path, true, compat, true)
+  t.assert(ti_sh.kind == TargetKind.linux_script, "sh script in linux dir -> linux_script")
+  t.assert_eq_str(ti_sh.exec_path, path.join(compat, "bin/sh"), "resolved sh inside compat root")
+
+  argv = lx.build_linux_exec_argv(ti_sh, [script_path, "-game", "test"], ["-novid"])
+  t.assert_eq_i64(argv.len.to_i64, 5, "argv len")
+  t.assert_eq_str(argv[0], path.join(compat, "bin/sh"), "argv[0] compat sh")
+  t.assert_eq_str(argv[1], script_path, "argv[1] script")
+  t.assert_eq_str(argv[4], "-novid", "cmdline append preserved")
+end
+
+def test_lsu_env_reclaim_and_ld_library_order() -> Void
+  tmp_opt = posix.make_temp_dir("pisco-lx-env-")
+  t.assert(tmp_opt != nil, "create temp dir")
+  if tmp_opt == nil
+    return
+  end
+  tmp = tmp_opt
+  defer fs.remove_all(tmp)
+
+  shim_dir = path.join(tmp, "fakeudev")
+  rt = path.join(tmp, "steam-runtime")
+  pin32 = path.join(rt, "pinned_libs_32")
+  rt_i386_usr = path.join(rt, "i386/usr/lib/i386-linux-gnu")
+  game_dir = path.join(tmp, "game")
+  game_bin = path.join(game_dir, "bin")
+  sys_lib = path.join(tmp, "sys/usr/lib")
+  steam_dir = path.join(tmp, "Steam")
+  steam32 = path.join(steam_dir, "linux32")
+  pins_out = path.join(tmp, "compat/linux_pins/32")
+
+  _ = fs.mkdir_all(shim_dir)
+  _ = fs.mkdir_all(pin32)
+  _ = fs.mkdir_all(rt_i386_usr)
+  _ = fs.mkdir_all(game_bin)
+  _ = fs.mkdir_all(sys_lib)
+  _ = fs.mkdir_all(steam32)
+  _ = fs.write_file(path.join(rt_i386_usr, "libpango-1.0.so.0"), "so")
+  _ = fs.write_file(path.join(rt_i386_usr, "libpangocairo-1.0.so.0"), "so")
+  _ = fs.write_file(path.join(rt_i386_usr, "libpangoft2-1.0.so.0"), "so")
+
+  em = StrMap.new()
+  em.set("LSU_LINUX_LD_LIBRARY_PATH", "/custom/lib")
+  em.set("LSU_LINUX_LD_PRELOAD", "/opt/overlay/gameoverlayrenderer.so:/usr/local/steam-utils/lib32/steam/steamfix.so")
+  em.set("LSU_LINUX_PATH", "/usr/bin:/bin")
+  em.set("LD_32_LIBMAP", "libgcc_s.so.1 /usr/lib32/libgcc_s.so.1")
+  em.set("SHOCHU_FSYNC", "1")
+  em.set("LD_LIBRARY_PATH", "/usr/local/lib")
+
+  lx.reclaim_lsu_env(em)
+  t.assert_eq_str(em.get("LD_LIBRARY_PATH") ?? "", "/custom/lib", "LSU_LINUX_LD_LIBRARY_PATH reclaimed")
+  t.assert(!em.has("LD_32_LIBMAP"), "LD_32_LIBMAP cleared")
+  t.assert(!em.has("SHOCHU_FSYNC"), "SHOCHU_FSYNC cleared")
+
+  gamefixes.apply_env_defaults("550", em)
+  t.assert_eq_str(em.get("PISCO_ENGINE") ?? "", "source", "550 uses source engine")
+  t.assert_eq_str(em.get("PISCO_LINUX_PIN_PANGO") ?? "", "1", "source engine enables PISCO_LINUX_PIN_PANGO")
+
+  compat_pins = lx.ensure_runtime_compat_pins([rt], pins_out, em)
+  t.assert_eq_str(compat_pins, pins_out, "created pango pins dir")
+  t.assert(fsutil.file_exists(path.join(pins_out, "libpangoft2-1.0.so.0"), true), "libpangoft2 symlink created")
+
+  ld = lx.build_linux_ld_library_path("/custom/lib", game_dir, steam_dir, [rt], compat_pins, [shim_dir], [sys_lib])
+  i_shim = str.index_of(ld, shim_dir)
+  i_cpin = str.index_of(ld, compat_pins)
+  i_pin = str.index_of(ld, pin32)
+  i_game = str.index_of(ld, game_bin)
+  i_sys = str.index_of(ld, sys_lib)
+  i_steam = str.index_of(ld, steam32)
+  i_rt = str.index_of(ld, rt_i386_usr)
+  t.assert(i_shim != nil and i_cpin != nil and i_pin != nil and i_game != nil and i_sys != nil and i_steam != nil and i_rt != nil, "all LD_LIBRARY_PATH segments present")
+  if i_shim != nil and i_cpin != nil and i_pin != nil and i_game != nil and i_sys != nil and i_steam != nil and i_rt != nil
+    t.assert(i_shim < i_cpin and i_cpin < i_pin and i_pin < i_game and i_game < i_sys and i_sys < i_steam and i_steam < i_rt, "exact precedence order preserved")
+  end
+
+  preload = lx.sanitize_linux_preload(em.get("LD_PRELOAD") ?? "", "/opt/pisco/files/lib/linux/${LIB}/libpisco_lxshim.so")
+  t.assert(str.contains(preload, "libpisco_lxshim.so"), "lxshim added to LD_PRELOAD")
+  t.assert(str.contains(preload, "gameoverlayrenderer.so"), "Steam overlay preserved")
+  t.assert(!str.contains(preload, "steamfix.so"), "steamfix stripped")
+
+  spaced_src = path.join(tmp, "pisco 0.1/files/lib/linux")
+  _ = fs.mkdir_all(path.join(spaced_src, "lib"))
+  resolved_lx = lx.resolve_space_free_lxshim_dir(spaced_src, path.join(tmp, "compat"), em)
+  t.assert(!str.contains(resolved_lx, " "), "space-containing lxshim path symlinked to space-free compat dir")
+  t.assert(fsutil.is_dir(path.join(resolved_lx, "lib")), "symlinked lxshim dir resolves to lib/")
+end
+
+def test_prepend_pisco_linux_shim_dirs_prefers_pisco_pdev() -> Void
+  tmp_opt = posix.make_temp_dir("pisco-lx-pdev-dir-")
+  t.assert(tmp_opt != nil, "create temp dir")
+  if tmp_opt == nil
+    return
+  end
+  tmp = tmp_opt
+  defer fs.remove_all(tmp)
+
+  lib_root = path.join(tmp, "lib")
+  _ = fs.mkdir_all(path.join(lib_root, "linux/lib"))
+  _ = fs.mkdir_all(path.join(lib_root, "linux/lib64"))
+  _ = fs.write_file(path.join(lib_root, "linux/lib/libpdev.so.1"), "ELF32")
+  _ = fs.write_file(path.join(lib_root, "linux/lib64/libpdev.so.1"), "ELF64")
+
+  host_shims = [
+    "/usr/local/steam-utils/lib32/fakeudev",
+    "/usr/local/steam-utils/lib32/fakepulse",
+    "/usr/local/steam-utils/lib64/fakeudev",
+    "/usr/local/steam-utils/lib64/fakepulse"
+  ]
+
+  dirs = lx.prepend_pisco_linux_shim_dirs(lib_root, host_shims, true)
+  t.assert_eq_i64(dirs.len.to_i64, 4, "two Pisco pdev dirs + two non-fakeudev host shims")
+  t.assert_eq_str(dirs[0], path.join(lib_root, "linux/lib"), "Pisco 32-bit pdev dir first")
+  t.assert_eq_str(dirs[1], path.join(lib_root, "linux/lib64"), "Pisco 64-bit pdev dir second")
+  t.assert_eq_str(dirs[2], "/usr/local/steam-utils/lib32/fakepulse", "fakepulse kept")
+  t.assert_eq_str(dirs[3], "/usr/local/steam-utils/lib64/fakepulse", "fakepulse64 kept")
+
+  disabled = lx.prepend_pisco_linux_shim_dirs(lib_root, host_shims, false)
+  t.assert_eq_i64(disabled.len.to_i64, 4, "host shims untouched when Pisco pdev disabled")
+  t.assert_eq_str(disabled[0], "/usr/local/steam-utils/lib32/fakeudev", "host fakeudev restored when disabled")
+end
+
+def test_freebsd_pulse_detection_and_fakepulse_bypass() -> Void
+  tmp_opt = posix.make_temp_dir("pisco-lx-pulse-")
+  t.assert(tmp_opt != nil, "create temp dir")
+  if tmp_opt == nil
+    return
+  end
+  tmp = tmp_opt
+  defer fs.remove_all(tmp)
+
+  host_shims = [
+    "/usr/local/steam-utils/lib32/fakepulse",
+    "/usr/local/steam-utils/lib32/fakenm",
+    "/usr/local/steam-utils/lib64/fakepulse"
+  ]
+
+  # 1. Pure OSS host (no PulseAudio socket) preserves fakepulse + alsa/oss defaults.
+  empty_tmp = path.join(tmp, "no_pulse")
+  _ = fs.mkdir_all(empty_tmp)
+  em_oss = StrMap.new()
+  sys_oss = ["/usr/lib", "/usr/lib64"]
+  shims_oss = lx.configure_freebsd_linux_audio_in(em_oss, empty_tmp, host_shims, sys_oss)
+  t.assert_eq_i64(shims_oss.len.to_i64, 3, "fakepulse kept when no PulseAudio socket exists")
+  t.assert_eq_str(em_oss.get("SDL_AUDIODRIVER") ?? "", "alsa", "OSS fallback keeps alsa SDL driver")
+  t.assert_eq_str(em_oss.get("ALSOFT_DRIVERS") ?? "", "oss", "OSS fallback sets ALSOFT_DRIVERS=oss")
+
+  # 2. Active /tmp/pulse-*.sock routes audio to PulseAudio and strips fakepulse even if lsu set SDL_AUDIODRIVER=alsa.
+  pulse_tmp = path.join(tmp, "with_pulse")
+  _ = fs.mkdir_all(pulse_tmp)
+  sock_path = path.join(pulse_tmp, "pulse-user.sock")
+  _ = fs.write_file(sock_path, "")
+  em_pa = StrMap.new()
+  em_pa.set("SDL_AUDIODRIVER", "alsa")
+  sys_pa = ["/usr/lib", "/usr/lib64"]
+  shims_pa = lx.configure_freebsd_linux_audio_in(em_pa, pulse_tmp, host_shims, sys_pa)
+  t.assert_eq_i64(shims_pa.len.to_i64, 1, "fakepulse stripped when PulseAudio socket active")
+  t.assert_eq_str(shims_pa[0], "/usr/local/steam-utils/lib32/fakenm", "fakenm retained")
+  t.assert_eq_str(em_pa.get("PULSE_SERVER") ?? "", "unix:" + sock_path, "PULSE_SERVER set to unix socket")
+  t.assert_eq_str(em_pa.get("SDL_AUDIODRIVER") ?? "", "pulseaudio", "SDL_AUDIODRIVER upgraded from alsa to pulseaudio")
+  t.assert_eq_str(em_pa.get("ALSOFT_DRIVERS") ?? "", "pulse,oss", "ALSOFT_DRIVERS prefers pulse then oss")
+  t.assert_eq_i64(sys_pa.len.to_i64, 4, "pulseaudio system lib dirs appended")
+end
+
+def test_opt_in_crash_trace_and_overlay_strip() -> Void
+  # Default launch keeps LD_PRELOAD clean (no libSegFault injection).
+  em_default = StrMap.new()
+  t.assert_eq_str(lx.configure_linux_crash_trace_in(em_default, true, true, 32), "", "disabled by default")
+  t.assert(!em_default.has("SEGFAULT_SIGNALS"), "no SEGFAULT_SIGNALS when disabled")
+
+  # PROTON_LOG=1 or PISCO_CRASH_TRACE=1 enables multi-arch ${LIB} libSegFault and safe defaults.
+  em_trace = StrMap.new()
+  em_trace.set("PROTON_LOG", "1")
+  pat_both = lx.configure_linux_crash_trace_in(em_trace, true, true, 32)
+  t.assert_eq_str(pat_both, "/${LIB}/libSegFault.so", "multi-arch uses ${LIB} DST token")
+  t.assert_eq_str(em_trace.get("SEGFAULT_SIGNALS") ?? "", "segv bus abrt ill fpe", "SIGBUS included in trace signals")
+  t.assert_eq_str(em_trace.get("SEGFAULT_USE_ALTSTACK") ?? "", "1", "altstack enabled by default")
+
+  # Single-arch fallback picks concrete path without overwriting caller signal list.
+  em_32 = StrMap.new()
+  em_32.set("PISCO_CRASH_TRACE", "1")
+  em_32.set("SEGFAULT_SIGNALS", "bus")
+  pat_32 = lx.configure_linux_crash_trace_in(em_32, true, false, 32)
+  t.assert_eq_str(pat_32, "/lib/libSegFault.so", "32-bit fallback resolves /lib/libSegFault.so")
+  t.assert_eq_str(em_32.get("SEGFAULT_SIGNALS") ?? "", "bus", "explicit SEGFAULT_SIGNALS preserved")
+
+  # Append helper is idempotent and overlay strip preserves other preload tokens.
+  combined = lx.append_linux_preload_token("/opt/lx/${LIB}/libpisco_lxshim.so:/home/user/gameoverlayrenderer.so", pat_both)
+  t.assert_eq_str(lx.append_linux_preload_token(combined, pat_both), combined, "append does not duplicate token")
+  stripped = lx.strip_linux_preload_token(combined, "gameoverlayrenderer.so")
+  t.assert_eq_str(stripped, "/opt/lx/${LIB}/libpisco_lxshim.so:/${LIB}/libSegFault.so", "overlay strip keeps lxshim and crash trace")
+
+  # Source Engine Linux targets automatically receive -nobreakpad on FreeBSD when tracing is enabled.
+  src_target = lx.TargetInfo.new(
+    lx.TargetKind.linux_script,
+    32,
+    "/games/Left 4 Dead 2/./hl2.sh",
+    "/games/Left 4 Dead 2/hl2.sh",
+    ["/compat/linux/bin/bash", "/games/Left 4 Dead 2/./hl2.sh"]
+  )
+  src_args = ["/games/Left 4 Dead 2/./hl2.sh", "-game", "left4dead2", "-steam"]
+  argv_traced = lx.build_linux_session_argv(src_target, src_args, Array[String].new(), em_trace, true)
+  t.assert_eq_i64(argv_traced.len.to_i64, 6, "nobreakpad appended for FreeBSD traced Source target")
+  t.assert_eq_str(argv_traced[5], "-nobreakpad", "trailing -nobreakpad arg added")
+
+  argv_plain = lx.build_linux_session_argv(src_target, src_args, Array[String].new(), em_default, true)
+  t.assert_eq_i64(argv_plain.len.to_i64, 5, "no extra args when crash trace disabled")
+
+  # PISCO_MALLOC_CHECK=1 selects libc_malloc_debug without libSegFault deadlock risk.
+  em_mcheck = StrMap.new()
+  em_mcheck.set("PROTON_LOG", "1")
+  em_mcheck.set("PISCO_MALLOC_CHECK", "1")
+  pat_mc = lx.configure_linux_crash_trace_in(em_mcheck, true, true, 32)
+  t.assert_eq_str(pat_mc, "/${LIB}/libc_malloc_debug.so.0", "malloc debug preload selected")
+  t.assert_eq_str(em_mcheck.get("GLIBC_TUNABLES") ?? "", "glibc.malloc.check=3", "glibc malloc check tunable set")
+end
+
+def test_ld_filter_stack_default_and_cpu_mask_narrowing() -> Void
+  # Filter excludes replaced fakeudev/fakepulse tail segments cleanly without disturbing other dirs.
+  filtered = lx.filter_ld_library_path_excluding(
+    "/usr/local/steam-utils/lib32/fakeudev:/compat/linux/usr/lib:/usr/local/steam-utils/lib32/fakepulse:/custom/lib",
+    "/fakeudev"
+  )
+  filtered = lx.filter_ld_library_path_excluding(filtered, "/fakepulse")
+  t.assert_eq_str(filtered, "/compat/linux/usr/lib:/custom/lib", "tail fakeudev and fakepulse filtered cleanly")
+
+  # configure_linux_environment strips /fakeudev from inherited LSU_LINUX_LD_LIBRARY_PATH when pdev is present
+  # and sets 2048 KiB default stack for 32-bit FreeBSD Linux targets (respecting user overrides).
+  tmp_opt = posix.make_temp_dir("pisco-lx-cfg-")
+  t.assert(tmp_opt != nil, "create temp dir")
+  if tmp_opt == nil
+    return
+  end
+  tmp = tmp_opt
+  defer fs.remove_all(tmp)
+
+  lib_dir = path.join(tmp, "lib")
+  game_lib = path.join(tmp, "game/lib")
+  _ = fs.mkdir_all(path.join(lib_dir, "linux/lib"))
+  _ = fs.mkdir_all(path.join(lib_dir, "linux/lib64"))
+  _ = fs.mkdir_all(game_lib)
+  _ = fs.write_file(path.join(lib_dir, "linux/lib/libpdev.so.1"), "ELF32")
+
+  t32 = lx.TargetInfo.new(lx.TargetKind.linux_elf, 32, "/games/app/bin", "/games/app/bin", ["/games/app/bin"])
+  em32 = StrMap.new()
+  em32.set("LSU_LINUX_LD_LIBRARY_PATH", "/usr/local/steam-utils/lib32/fakeudev:" + game_lib)
+  em32.set("PISCO_NO_LX_PULSE", "1")
+  lx.configure_linux_environment(em32, lib_dir + "/", tmp, t32, true)
+  t.assert_eq_str(em32.get("PISCO_LINUX_STACK_KIB") ?? "", "2048", "32-bit FreeBSD target sets 2048 KiB stack cap")
+  ld32 = em32.get("LD_LIBRARY_PATH") ?? ""
+  t.assert(str.contains(ld32, "linux/lib"), "pdev dir present")
+  t.assert(!str.contains(ld32, "/fakeudev"), "replaced fakeudev stripped from tail LD_LIBRARY_PATH")
+  t.assert(str.contains(ld32, game_lib), "custom game dir retained")
+
+  # Explicit PISCO_LINUX_STACK_KIB=0 kill-switch is preserved and 64-bit targets leave stack cap unset.
+  em_off = StrMap.new()
+  em_off.set("PISCO_LINUX_STACK_KIB", "0")
+  lx.configure_linux_environment(em_off, lib_dir + "/", tmp, t32, true)
+  t.assert_eq_str(em_off.get("PISCO_LINUX_STACK_KIB") ?? "", "0", "user PISCO_LINUX_STACK_KIB=0 kill-switch preserved")
+
+  t64 = lx.TargetInfo.new(lx.TargetKind.linux_elf, 64, "/games/app/bin64", "/games/app/bin64", ["/games/app/bin64"])
+  em64 = StrMap.new()
+  lx.configure_linux_environment(em64, lib_dir + "/", tmp, t64, true)
+  t.assert(!em64.has("PISCO_LINUX_STACK_KIB"), "64-bit Linux target leaves stack limit untouched by default")
+
+  # posix.parse_env_u64 and posix.narrow_cpu_mask preserve non-contiguous host cpusets cleanly.
+  envp = ["FOO=bar", "PISCO_LINUX_CPU_LIMIT=4", "PISCO_LINUX_STACK_KIB=2048"]
+  lim = posix.parse_env_u64(envp, "PISCO_LINUX_CPU_LIMIT")
+  t.assert(lim != nil and lim == 4, "parse_env_u64 parses limit=4")
+  t.assert(posix.parse_env_u64(["PISCO_LINUX_CPU_LIMIT=abc"], "PISCO_LINUX_CPU_LIMIT") == nil, "reject non-numeric limit")
+
+  cur = StaticArray[U8, 8].zero()
+  cur[1] = 0xFF
+  nxt = StaticArray[U8, 8].zero()
+  changed = posix.narrow_cpu_mask(cur.as_slice, nxt.as_slice, 4)
+  t.assert(changed, "narrowing 8 active CPUs (bits 8..15) to 4 reports change")
+  t.assert_eq_i64(nxt[0].to_i64, 0, "inactive low byte stays clear")
+  t.assert_eq_i64(nxt[1].to_i64, 0x0F, "first 4 active CPUs in user cpuset preserved")
+  t.assert(!posix.narrow_cpu_mask(nxt.as_slice, cur.as_slice, 4), "no change when active count <= limit")
+end

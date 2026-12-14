@@ -871,12 +871,17 @@ all-dist: $(DIST_TOOLMANIFEST)
 ##
 
 COMPAT_MANIFEST_TEMPLATE := $(SRCDIR)/compatibilitytool.vdf.template
+COMPAT_LINUX_MANIFEST_TEMPLATE := $(SRCDIR)/compatibilitytool_linux.vdf.template
 DIST_COMPAT_MANIFEST := $(DST_BASE)/compatibilitytool.vdf
+DIST_LINUX_COMPAT_MANIFEST := $(DST_BASE)/compatibilitytool_linux.vdf
 INTERNAL_TOOL_NAME ?= $(BUILD_NAME)-proton
 $(DIST_COMPAT_MANIFEST): $(COMPAT_MANIFEST_TEMPLATE) | $(DST_DIR)
-	sed -r -e 's|##BUILD_NAME##|$(BUILD_NAME)|' -e 's|##INTERNAL_TOOL_NAME##|$(INTERNAL_TOOL_NAME)|' $< > $@
+	sed -r -e 's|##BUILD_NAME##|$(BUILD_NAME)|g' -e 's|##INTERNAL_TOOL_NAME##|$(INTERNAL_TOOL_NAME)|g' $< > $@
 
-all-dist: $(DIST_COMPAT_MANIFEST)
+$(DIST_LINUX_COMPAT_MANIFEST): $(COMPAT_LINUX_MANIFEST_TEMPLATE) | $(DST_DIR)
+	sed -r -e 's|##BUILD_NAME##|$(BUILD_NAME)|g' -e 's|##INTERNAL_TOOL_NAME##|$(INTERNAL_TOOL_NAME)|g' $< > $@
+
+all-dist: $(DIST_COMPAT_MANIFEST) $(DIST_LINUX_COMPAT_MANIFEST)
 
 
 ##
@@ -925,6 +930,30 @@ $(PISCO_BIN_TARGET): $(SRCDIR)/zig-out/bin/pisco | $(DST_DIR)
 	cp -a $< $@
 	ln -sf pisco $(DST_BASE)/proton
 
+LXSHIM32_TARGET := $(DST_LIBDIR)/linux/lib/libpisco_lxshim.so
+$(LXSHIM32_TARGET): $(SRCDIR)/zig-out/lib/linux/lib/libpisco_lxshim.so | $(DST_DIR)
+	mkdir -p $(dir $@)
+	cp -a $< $@
+
+LXSHIM64_TARGET := $(DST_LIBDIR)/linux/lib64/libpisco_lxshim.so
+$(LXSHIM64_TARGET): $(SRCDIR)/zig-out/lib/linux/lib64/libpisco_lxshim.so | $(DST_DIR)
+	mkdir -p $(dir $@)
+	cp -a $< $@
+
+LXPDEV32_TARGET := $(DST_LIBDIR)/linux/lib/libpdev.so.1
+$(LXPDEV32_TARGET): $(SRCDIR)/zig-out/lib/linux/lib/libpdev.so.1 | $(DST_DIR)
+	mkdir -p $(dir $@)
+	cp -a $< $@
+	ln -sf libpdev.so.1 $(dir $@)/libudev.so.1
+	ln -sf libpdev.so.1 $(dir $@)/libudev.so.0
+
+LXPDEV64_TARGET := $(DST_LIBDIR)/linux/lib64/libpdev.so.1
+$(LXPDEV64_TARGET): $(SRCDIR)/zig-out/lib/linux/lib64/libpdev.so.1 | $(DST_DIR)
+	mkdir -p $(dir $@)
+	cp -a $< $@
+	ln -sf libpdev.so.1 $(dir $@)/libudev.so.1
+	ln -sf libpdev.so.1 $(dir $@)/libudev.so.0
+
 USER_SETTINGS_JSON_TARGET := $(addprefix $(DST_BASE)/,user_settings.sample.json)
 $(USER_SETTINGS_JSON_TARGET): $(addprefix $(SRCDIR)/,user_settings.sample.json)
 
@@ -933,7 +962,7 @@ DIST_COPY_TARGETS := $(USER_SETTINGS_JSON_TARGET)
 $(DIST_COPY_TARGETS): | $(DST_DIR)
 	cp -a $(SRCDIR)/$(notdir $@) $@
 
-all-dist: $(PISCO_BIN_TARGET) $(DIST_COPY_TARGETS)
+all-dist: $(PISCO_BIN_TARGET) $(LXSHIM32_TARGET) $(LXSHIM64_TARGET) $(LXPDEV32_TARGET) $(LXPDEV64_TARGET) $(DIST_COPY_TARGETS)
 
 all-dist:
 	echo `date '+%s'` `GIT_DIR=$(abspath $(SRCDIR)/.git) git describe --tags` > $(DIST_VERSION)
@@ -1035,7 +1064,13 @@ STEAM_DIR := $(HOME)/.steam/root
 install: all
 	if [ ! -d $(STEAM_DIR) ]; then echo >&2 "!! "$(STEAM_DIR)" does not exist, cannot install"; return 1; fi
 	mkdir -p $(STEAM_DIR)/compatibilitytools.d/$(BUILD_NAME)
-	rsync --delete -arx $(DST_BASE)/* $(STEAM_DIR)/compatibilitytools.d/$(BUILD_NAME)
+	rsync --delete -arx --exclude compatibilitytool_linux.vdf $(DST_BASE)/* $(STEAM_DIR)/compatibilitytools.d/$(BUILD_NAME)
+	mkdir -p $(STEAM_DIR)/compatibilitytools.d/$(BUILD_NAME)-linux
+	cp -a $(DST_BASE)/compatibilitytool_linux.vdf $(STEAM_DIR)/compatibilitytools.d/$(BUILD_NAME)-linux/compatibilitytool.vdf
+	cp -a $(DST_BASE)/toolmanifest.vdf $(STEAM_DIR)/compatibilitytools.d/$(BUILD_NAME)-linux/toolmanifest.vdf
+	ln -sfn "../$(BUILD_NAME)/pisco" $(STEAM_DIR)/compatibilitytools.d/$(BUILD_NAME)-linux/pisco
+	ln -sfn "../$(BUILD_NAME)/proton" $(STEAM_DIR)/compatibilitytools.d/$(BUILD_NAME)-linux/proton
+	ln -sfn "../$(BUILD_NAME)/files" $(STEAM_DIR)/compatibilitytools.d/$(BUILD_NAME)-linux/files
 	@echo "Installed Proton to "$(STEAM_DIR)/compatibilitytools.d/$(BUILD_NAME)
 	@echo "You may need to restart Steam to select this tool"
 

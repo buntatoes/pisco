@@ -1,25 +1,30 @@
-Copyright (c) 2026, buntatoes (Pisco H and Zig components including inlined Campari/Cask/Decant, Shochu runtime, Bitters graphics layer, Tonic speech engine, Coupe SIMD math library, Potato XR loader and bridge, and Tumbler AV1 decoder — BSD 3-Clause License, see LICENSE.BSD-3-Clause)
-Copyright (c) 2026, buntatoes (Pisco, Shochu, Bitters, Tonic, Coupe, Potato, and Tumbler names, wordmarks, and logos — All rights reserved)
-Copyright (c) 2018-2022, Valve Corporation (Upstream Proton components — BSD 3-Clause License, see LICENSE.proton)
+Copyright (c) 2026, buntatoes (Pisco H launcher/tools, FreeBSD Linuxulator compatibility layers libpisco_lxshim.so and libpdev.so.1, temporary Zig helpers including inlined Campari/Cask/Decant, Shochu runtime, Bitters graphics layer, Tonic speech engine, Coupe SIMD math library, Potato XR loader and bridge, and Tumbler AV1 decoder — BSD 3-Clause License, see LICENSE.BSD-3-Clause)
+Copyright (c) 2026, buntatoes (Pisco, Shochu, Bitters, Tonic, Coupe, Potato, Tumbler, and Scotch names, wordmarks, and logos — All rights reserved)
+Copyright (c) 2018-2022, Valve Corporation (Upstream Proton-derived build scripts — BSD 3-Clause License, see LICENSE.proton)
 All rights reserved.
 
 Redistribution and use of Pisco in source and binary forms is governed
 by a variety of licenses.
 
-Refer to LICENSE.BSD-3-Clause for Pisco's original H and Zig components
-(h/, build.zig, and zig/src/), Shochu's standalone runtime source
-(Shochu/ submodule, see Shochu/LICENSE), Bitters' standalone Direct3D/DXGI
-to Vulkan layer (bitters/ submodule, see bitters/LICENSE), Tonic's
+Refer to LICENSE.BSD-3-Clause for Pisco's clean-room H and temporary Zig
+components (h/, h/lxshim/ including libpisco_lxshim.so and libpdev.so.1
+with libudev.so.1/libudev.so.0 compatibility aliases, tools/, site/wasm/,
+build.zig, and zig/src/), Shochu's standalone runtime source (Shochu/
+submodule, see Shochu/LICENSE), Bitters' standalone Direct3D/DXGI to
+Vulkan layer (bitters/ submodule, see bitters/LICENSE), Tonic's
 standalone SAPI 5 speech engine (tonic/ submodule, see tonic/LICENSE),
 Coupe's standalone SIMD math library (coupe/ submodule, see coupe/LICENSE),
 Potato's standalone XR loader and bridge (potato/ submodule, see
 potato/LICENSE), and Tumbler's standalone AV1 decoder (tumbler/ submodule,
 see tumbler/LICENSE and tumbler/PATENTS.AV1).
 
-Refer to LICENSE.proton for the upstream top-level Proton components.
+Refer to LICENSE.proton for the upstream Proton-derived build scripts
+(Makefile, Makefile.in, configure.sh, and make/*.mk). Pisco includes zero
+legacy Wine or Proton C runtime code and zero proprietary third-party or
+Valve client/SDK files.
 
-The Pisco, Shochu, Bitters, Tonic, Coupe, Potato, and Tumbler names,
-wordmarks, and logos are Copyright (c) 2026 buntatoes, All rights
+The Pisco, Shochu, Bitters, Tonic, Coupe, Potato, Tumbler, and Scotch
+names, wordmarks, and logos are Copyright (c) 2026 buntatoes, All rights
 reserved; the BSD 3-Clause License does not grant permission to use them
 except as required for reasonable and customary attribution.
 
