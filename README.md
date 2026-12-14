@@ -18,29 +18,44 @@
 </p>
 
 > [!NOTE]
-> **Developer's Note:** This project is in heavy development, things may break constantly, also keep in mind this is a solo dev'd project until more contribution occurs. AI was used throughout this project for coding/development.
+> **Developer's Note:** Pisco is a solo project in active development, so expect frequent changes and rough edges.
 
 > [!WARNING]
-> **Early Alpha:** Targets **FreeBSD `x86_64`** for both Windows titles (64-bit and 32-bit/WoW64) and native Linux Steam games via the FreeBSD Linuxulator, alongside Linux `x86_64` host support for Windows titles. Tested primarily on AMD GPUs; NVIDIA and Intel paths are experimental. Running anti-cheat multiplayer games is at your own risk.
+> **Early Alpha:** Targets **FreeBSD `x86_64`** for Windows games (64-bit and 32-bit) and native Linux Steam games via the Linuxulator. Tested primarily on AMD GPUs; NVIDIA and Intel support is experimental. Running anti-cheat multiplayer games is at your own risk.
 
 ## Overview
 
-Pisco pairs a native H launcher and Linuxulator runtime layer with companion runtimes and graphics libraries built from scratch (zero legacy Wine or Proton C code):
+Pisco pairs a Steam Play launcher and Linuxulator runtime with companion libraries built from scratch (no legacy Wine or Proton C code):
 
-- **Pisco:** Steam Play launcher, regression runner, cleanup tool, and FreeBSD Linuxulator shims (`libpdev` and `lxshim`) for native Linux games.
-- **[Shochu](https://github.com/buntatoes/shochu):** Windows/NT compatibility runtime built from scratch in H and Assembly.
-- **[Bitters](https://github.com/buntatoes/bitters):** Direct3D 8–12 and DXGI translation layer built from scratch targeting Vulkan.
-- **[Tonic](https://github.com/buntatoes/tonic):** Windows SAPI 5 speech synthesis and recognition runtime built from scratch in H.
-- **[Coupe](https://github.com/buntatoes/coupe):** Geometry and vector math library built from scratch in H.
-- **[Potato](https://github.com/buntatoes/potato) & [Tumbler](https://github.com/buntatoes/tumbler):** OpenXR bridge and AV1 decoder libraries built from scratch.
+- **Pisco:** Steam Play launcher, regression runner, cleanup tool, and FreeBSD Linuxulator runtime.
+- **[Shochu](https://github.com/buntatoes/shochu):** Windows compatibility runtime.
+- **[Bitters](https://github.com/buntatoes/bitters):** Direct3D 8–12 and DXGI translation layer targeting Vulkan.
+- **[Tonic](https://github.com/buntatoes/tonic):** Windows SAPI 5 speech synthesis and recognition runtime.
+- **[Coupe](https://github.com/buntatoes/coupe):** Geometry and vector math library.
+- **[Potato](https://github.com/buntatoes/potato) & [Tumbler](https://github.com/buntatoes/tumbler):** OpenXR bridge and AV1 decoder libraries.
 
 ## Getting Started
 
-Download a release from [GitHub Releases](https://github.com/buntatoes/pisco/releases), extract it into Steam's compatibility tools folder (`compatibilitytools.d`), restart Steam, and select **Pisco** (Windows titles) or **Pisco Linux Runtime** (native Linux titles on FreeBSD).
+1. Download a release from [GitHub Releases](https://github.com/buntatoes/pisco/releases) and extract it into Steam's `compatibilitytools.d` folder.
+2. Restart Steam and select **Pisco** (for Windows games) or **Pisco Linux Runtime** (for native Linux games on FreeBSD).
 
-See [pisco.lol](https://pisco.lol), the [Pisco Wiki](https://github.com/buntatoes/pisco/wiki), [Supported Games](docs/SUPPORTED_GAMES.md), and the [Changelog](CHANGELOG.md) for setup guides, build instructions, launch flags, and game status.
+To build the control plane and tools from source (requires `hlc` and Zig):
+
+```sh
+git clone --recurse-submodules https://github.com/buntatoes/pisco.git
+cd pisco
+zig build -Doptimize=ReleaseSafe
+```
+
+## Documentation
+
+- [pisco.lol](https://pisco.lol) — Project site and compatibility tracker
+- [Pisco Wiki](https://github.com/buntatoes/pisco/wiki) — Setup, build instructions, Wayland, and runtime flags
+- [Supported Games](docs/SUPPORTED_GAMES.md) — Current game compatibility status
+- [Compatibility Architecture](docs/COMPATIBILITY_ARCHITECTURE.md) — 3-tier `Game -> Engine -> Core` design
+- [Changelog](CHANGELOG.md) — Release and development history
 
 ## Licensing
 
-- **Code:** Original Pisco, Shochu, Bitters, Tonic, Coupe, Potato, and Tumbler code is licensed under [BSD-3-Clause](LICENSE.BSD-3-Clause) (`Copyright (c) 2026 buntatoes`; Tumbler includes `PATENTS.AV1`; legacy build scripts retain [LICENSE.proton](LICENSE.proton) and [dist.LICENSE](dist.LICENSE)). See [LICENSE](LICENSE) for full notices.
-- **Trademarks:** Pisco, Shochu, Bitters, Tonic, Coupe, Potato, Tumbler, and Scotch names and logos are `Copyright (c) 2026 buntatoes. All rights reserved.` FreeBSD® is a registered trademark of The FreeBSD Foundation. Linux® is the registered trademark of Linus Torvalds in the U.S. and other countries (Tux penguin originally created by Larry Ewing). Steam, Proton, Windows, Vulkan, OpenXR, DirectX, AV1, and other third-party names belong to their respective owners. Pisco is an independent project with no affiliation or endorsement.
+- **Code:** Original Pisco, Shochu, Bitters, Tonic, Coupe, Potato, and Tumbler code is licensed under [BSD-3-Clause](LICENSE.BSD-3-Clause) (`Copyright (c) 2026 buntatoes`; Tumbler includes `PATENTS.AV1`; upstream Proton-derived build scripts retain [LICENSE.proton](LICENSE.proton) and [dist.LICENSE](dist.LICENSE)). See [LICENSE](LICENSE) for full notices.
+- **Trademarks:** Pisco, Shochu, Bitters, Tonic, Coupe, Potato, Tumbler, and Scotch names and logos are `Copyright (c) 2026 buntatoes. All rights reserved.` FreeBSD® is a registered trademark of The FreeBSD Foundation. Linux® is the registered trademark of Linus Torvalds in the U.S. and other countries. Steam, Proton, Windows, Vulkan, OpenXR, DirectX, AV1, and other third-party names belong to their respective owners. Pisco is an independent project with no affiliation or endorsement.
