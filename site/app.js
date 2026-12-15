@@ -74,7 +74,7 @@
     if (s.includes("playable")) return "playable";
     if (s.includes("condition")) return "conditions";
     if (s.includes("planned")) return "planned";
-    if (s.includes("broken")) return "broken";
+    if (s.includes("broken") || s.includes("not supported") || s.includes("unsupported")) return "broken";
     return "progress";
   }
 
@@ -179,7 +179,7 @@
       counts[g.status] = (counts[g.status] || 0) + 1;
     }
 
-    const order = ["all", "Playable", "Works with Conditions", "In Progress", "Planned", "Broken"];
+    const order = ["all", "Playable", "Works with Conditions", "In Progress", "Planned", "Broken", "Not Supported"];
     const buttons = order
       .filter((key) => key === "all" || counts[key])
       .map((key) => {
@@ -584,7 +584,7 @@
           .map((c) => c.replace(/\*\*/g, "").replace(/`/g, "").trim());
         if (cells.length >= 5 && /^\d+$/.test(cells[1])) {
           const eng = cells[2];
-          const api = /D3D12/i.test(eng) ? "D3D12" : /D3D11/i.test(eng) ? "D3D11" : /OpenGL/i.test(eng) ? "OpenGL" : "Other";
+          const api = /D3D12/i.test(eng) ? "D3D12" : /D3D11/i.test(eng) ? "D3D11" : /D3D9/i.test(eng) ? "D3D9" : /OpenGL/i.test(eng) ? "OpenGL" : "Other";
           games.push({ title: cells[0], appid: cells[1], engine: eng, api, status: cells[3], notes: cells[4] });
         }
       }

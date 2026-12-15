@@ -48,19 +48,6 @@ window.PISCO_DATA = {
       notes: "Conversion from Linux to FreeBSD in progress."
     },
     {
-      title: "Deep Rock Galactic",
-      appid: "548430",
-      engine: "UE4 (D3D11)",
-      engineSlug: "ue4",
-      api: "D3D11",
-      status: "In Progress",
-      executables: ["FSD.exe", "FSD-Win64-Shipping.exe"],
-      profileSlug: "g548430_drg",
-      tier3Parity: true,
-      regressGate: "Bring-up pixel gate (bitters-present-gpu #120, min_color_buckets=50)",
-      notes: "Space Rig & UI render on Bitters Vulkan with working mouse input; texture/gameplay/audio polish in progress."
-    },
-    {
       title: "Phasmophobia",
       appid: "739630",
       engine: "Unity 6 (D3D11)",
@@ -124,6 +111,84 @@ window.PISCO_DATA = {
       tier3Parity: false,
       regressGate: "Tracked bring-up",
       notes: "Active bring-up."
+    },
+    {
+      title: "PEAK",
+      appid: "3527290",
+      engine: "Unity (D3D11)",
+      engineSlug: "unity",
+      api: "D3D11",
+      status: "In Progress",
+      executables: [],
+      profileSlug: "",
+      tier3Parity: false,
+      regressGate: "Tracked bring-up",
+      notes: "Active bring-up."
+    },
+    {
+      title: "The Binding of Isaac: Rebirth",
+      appid: "250900",
+      engine: "Custom (OpenGL)",
+      engineSlug: "generic",
+      api: "OpenGL",
+      status: "In Progress",
+      executables: [],
+      profileSlug: "",
+      tier3Parity: false,
+      regressGate: "Tracked bring-up",
+      notes: "Active bring-up."
+    },
+    {
+      title: "Castle Crashers",
+      appid: "204360",
+      engine: "Custom (32-bit D3D9)",
+      engineSlug: "generic",
+      api: "D3D9",
+      status: "In Progress",
+      executables: [],
+      profileSlug: "",
+      tier3Parity: false,
+      regressGate: "Tracked bring-up",
+      notes: "Active bring-up."
+    },
+    {
+      title: "Deep Rock Galactic",
+      appid: "548430",
+      engine: "UE4 (D3D11)",
+      engineSlug: "ue4",
+      api: "D3D11",
+      status: "Broken",
+      executables: ["FSD.exe", "FSD-Win64-Shipping.exe"],
+      profileSlug: "g548430_drg",
+      tier3Parity: true,
+      regressGate: "Bring-up pixel gate (bitters-present-gpu #120, min_color_buckets=50)",
+      notes: "Broken for now; requires significant work to get running reliably."
+    },
+    {
+      title: "ARC Raiders",
+      appid: "1808500",
+      engine: "UE5 (D3D12)",
+      engineSlug: "ue5",
+      api: "D3D12",
+      status: "Not Supported",
+      executables: ["PioneerGame.exe"],
+      profileSlug: "",
+      tier3Parity: false,
+      regressGate: "Unsupported (Denuvo Anti-Cheat)",
+      notes: "Will not be supported due to Denuvo Anti-Cheat."
+    },
+    {
+      title: "Destiny 2",
+      appid: "1085660",
+      engine: "Tiger (D3D11)",
+      engineSlug: "generic",
+      api: "D3D11",
+      status: "Not Supported",
+      executables: ["destiny2.exe"],
+      profileSlug: "",
+      tier3Parity: false,
+      regressGate: "Unsupported (anti-cheat policy)",
+      notes: "Will not be supported due to Bungie's anti-cheat policy hostile to Linux and FreeBSD gaming."
     }
   ],
 
